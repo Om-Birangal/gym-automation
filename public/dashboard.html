@@ -1,328 +1,658 @@
 <!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2450F0">
 <title>Owner dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%232450F0' stroke-width='4.5'/%3E%3Ccircle cx='16' cy='16' r='2.3' fill='%232450F0'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/static/style.css">
-</head><body>
-<div class="wrap">
+</head>
+<body>
 
-  <!-- PIN login -->
-  <div id="login" class="narrow" style="margin:60px auto 0;max-width:380px" hidden>
-    <span class="pill">OWNER</span>
-    <h1 id="loginGym">Dashboard</h1>
-    <label for="pin">PIN</label>
-    <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8">
-    <button class="full" id="loginBtn">Open</button>
-    <div class="err" id="loginErr"></div>
-  </div>
-
-  <!-- App -->
-  <div id="app" hidden>
-    <div class="top">
-      <div><h1 id="gymName" style="margin:0"></h1><span class="live">● LIVE</span> <span class="mut" id="modes" style="font-size:12px"></span></div>
-      <div><button class="sec sm" id="refresh">Refresh</button> <button class="sec sm" id="logout">Logout</button></div>
-    </div>
-
-    <div class="tabs" id="tabs">
-      <button data-t="overview" class="on">Overview</button>
-      <button data-t="members">Members</button>
-      <button data-t="add">Add / Import</button>
-      <button data-t="send">Send message</button>
-      <button data-t="bot">Bot</button>
-      <button data-t="messages">Messages</button>
-      <button data-t="qr">QR</button>
-    </div>
-
-    <section id="t-overview">
-      <div class="grid" id="stats" style="margin-top:14px"></div>
-      <h2>Fees due</h2>
-      <div class="card" id="dueList"></div>
-      <div style="margin-top:14px"><button id="runRem" class="sec">Send today's reminders now</button> <span class="mut" id="runMsg"></span></div>
-    </section>
-
-    <section id="t-members" hidden>
-      <h2>Saare members</h2>
-      <input id="search" placeholder="Search by name or number" style="margin-bottom:12px">
-      <div class="card scroll"><table><thead><tr><th>Name</th><th>Phone</th><th>Plan</th><th>Fees</th><th>Expiry</th><th>Status</th><th></th></tr></thead><tbody id="mBody"></tbody></table></div>
-    </section>
-
-    <section id="t-add" hidden>
-      <h2>New member</h2>
-      <form class="card" id="addForm" autocomplete="off">
-        <label>Name</label><input id="aName" required>
-        <label>WhatsApp number</label><input id="aPhone" required type="tel">
-        <label>Email (optional)</label><input id="aEmail" type="email">
-        <label>Plan</label><select id="aPlan"></select>
-        <label>Start date</label><input id="aStart" type="date" required>
-        <label>Fees (₹)</label><input id="aFees" type="number" min="1" required>
-        <label style="display:flex;gap:8px;align-items:center;text-transform:none;font-size:14px;color:var(--txt)"><input id="aWelcome" type="checkbox" style="width:auto" checked> Send welcome WhatsApp</label>
-        <button class="full">Add member</button><div class="err" id="addMsg"></div>
-      </form>
-
-      <h2>Import existing members</h2>
-      <div class="card">
-        <p class="mut" style="margin-top:0">One member per line: <code>name, phone, plan, start-date (YYYY-MM-DD), fees, email (optional)</code>. The plan name must match one in the list above. No welcome message is sent.</p>
-        <textarea id="csv" rows="6" placeholder="Rahul Sharma, 9876543210, Monthly, 2026-12-01, 1500"></textarea>
-        <button class="full" id="importBtn">Import</button><div class="err" id="impMsg"></div>
-      </div>
-    </section>
-
-    <section id="t-send" hidden>
-      <h2>Send a message</h2>
-      <form class="card" id="sendForm" autocomplete="off">
-        <label for="sAud">Send to</label>
-        <select id="sAud">
-          <option value="all">All active members</option>
-          <option value="due">Members with fees due</option>
-          <option value="expiring">Expiring in the next 3 days</option>
-          <option value="one">One member…</option>
-        </select>
-        <div id="sOneWrap" hidden><label for="sMember">Member</label><select id="sMember"></select></div>
-        <label for="sText">Message</label>
-        <textarea id="sText" rows="5" maxlength="500" placeholder="e.g. The gym will be closed on Monday for the holiday."></textarea>
-        <div class="mut" style="font-size:13px;margin-top:6px"><span id="sCount">0</span>/500 · Each person receives: “Hi &lt;first name&gt;, your message — gym name” (also by email if they have one)</div>
-        <button class="full" id="sBtn">Send message</button><div class="err" id="sMsg" role="alert"></div>
-      </form>
-      <p class="mut" style="font-size:13px">With live WhatsApp, these go through the approved <code>gym_announcement</code> template.</p>
-    </section>
-
-    <section id="t-bot" hidden>
-      <h2>Owner bot (WhatsApp-style)</h2>
-      <p class="mut">The owner can send these same commands from their own WhatsApp: <code>paid Rahul</code>, <code>report</code>, <code>due</code>.</p>
-      <div class="chat" id="chat"></div>
-      <form id="chatForm" style="display:flex;gap:8px;margin-top:10px"><input id="chatIn" placeholder="paid Rahul" autocomplete="off"><button>Send</button></form>
-    </section>
-
-    <section id="t-messages" hidden>
-      <h2>Recent messages</h2>
-      <div class="card" id="msgList"></div>
-    </section>
-
-    <section id="t-qr" hidden>
-      <h2>Counter QR</h2>
-      <div class="card center">
-        <div class="qr"><img id="qrImg" alt="Join QR"></div>
-        <p class="mut" id="joinUrl" style="word-break:break-all"></p>
-        <button class="noprint" onclick="window.print()">Print</button>
-      </div>
-    </section>
+<!-- Sign in -->
+<div id="login" class="auth" hidden>
+  <form class="auth-card" id="loginForm">
+    <span class="mark"><svg class="i" aria-hidden="true"><use href="/static/icons.svg#mark"/></svg></span>
+    <div><h1 id="loginGym">Owner sign in</h1><p class="muted" style="margin-top:6px">Enter your PIN to open the dashboard.</p></div>
+    <div class="field"><label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" required></div>
+    <div class="form-error" id="loginErr" role="alert"></div>
+    <button class="btn btn-block" id="loginBtn">Sign in</button>
+  </form>
+  <div class="auth-card" id="loginMissing" hidden>
+    <span class="mark"><svg class="i" aria-hidden="true"><use href="/static/icons.svg#mark"/></svg></span>
+    <div><h1>We can't find that gym</h1><p class="muted" style="margin-top:6px">Check the address, or go back and enter the Gym ID again.</p></div>
+    <a class="btn btn-ghost btn-block" href="/">Back to start</a>
   </div>
 </div>
 
+<!-- App -->
+<div id="app" class="shell" hidden>
+  <aside class="side">
+    <a class="brand" href="#overview"><span class="mark"><svg class="i" aria-hidden="true"><use href="/static/icons.svg#mark"/></svg></span><div><b id="gymName">Gym</b><small>Owner dashboard</small></div></a>
+    <nav class="nav" id="tabs" aria-label="Sections">
+      <button data-t="overview" aria-current="true"><svg class="i"><use href="/static/icons.svg#i-grid"/></svg><span class="f">Overview</span><span class="s">Overview</span></button>
+      <button data-t="members"><svg class="i"><use href="/static/icons.svg#i-users"/></svg><span class="f">Members</span><span class="s">Members</span><span class="count" id="dueBadge" hidden></span></button>
+      <button data-t="add"><svg class="i"><use href="/static/icons.svg#i-user-plus"/></svg><span class="f">Add members</span><span class="s">Add</span></button>
+      <button data-t="send"><svg class="i"><use href="/static/icons.svg#i-send"/></svg><span class="f">Send message</span><span class="s">Send</span></button>
+      <button data-t="bot"><svg class="i"><use href="/static/icons.svg#i-chat"/></svg><span class="f">Owner bot</span><span class="s">Bot</span></button>
+      <button data-t="messages"><svg class="i"><use href="/static/icons.svg#i-inbox"/></svg><span class="f">Messages</span><span class="s">Inbox</span></button>
+      <button data-t="qr"><svg class="i"><use href="/static/icons.svg#i-qr"/></svg><span class="f">Join QR</span><span class="s">QR</span></button>
+    </nav>
+    <div class="side-foot">Signed in as the owner of this gym.</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div><h1 id="pageTitle">Overview</h1><p id="pageSub"></p></div>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm btn-icon" id="refresh" aria-label="Refresh" title="Refresh"><svg class="i"><use href="/static/icons.svg#i-refresh"/></svg></button>
+        <button class="btn btn-ghost btn-sm" id="logout"><svg class="i"><use href="/static/icons.svg#i-logout"/></svg>Sign out</button>
+      </div>
+    </header>
+
+    <!-- Overview -->
+    <section id="t-overview">
+      <div class="ov-top">
+        <div class="due-card hero-band">
+          <span class="lab">Fees due</span>
+          <div class="amt" id="dueAmt">₹0</div>
+          <p class="sub" id="dueSub">&nbsp;</p>
+          <div class="act"><button class="btn btn-light" id="runRem"><svg class="i"><use href="/static/icons.svg#i-bell"/></svg>Send today's reminders</button></div>
+          <p class="fine">Sends the reminders due today: three days before expiry, on the day, and three days after.</p>
+        </div>
+        <div class="card stat"><div class="top">Collected this month<span class="ico"><svg class="i"><use href="/static/icons.svg#i-rupee"/></svg></span></div><div class="v skel" id="sCollected">0</div></div>
+        <div class="card stat"><div class="top">Active members<span class="ico"><svg class="i"><use href="/static/icons.svg#i-users"/></svg></span></div><div class="v skel" id="sActive">0</div></div>
+      </div>
+      <div class="ov-stats">
+        <div class="card stat"><div class="top">Joined this month<span class="ico"><svg class="i"><use href="/static/icons.svg#i-user-plus"/></svg></span></div><div class="v skel" id="sMonth">0</div></div>
+        <div class="card stat"><div class="top">Joined today<span class="ico"><svg class="i"><use href="/static/icons.svg#i-calendar"/></svg></span></div><div class="v skel" id="sToday">0</div></div>
+        <div class="card stat"><div class="top">Reminders sent today<span class="ico"><svg class="i"><use href="/static/icons.svg#i-bell"/></svg></span></div><div class="v skel" id="sRem">0</div></div>
+        <div class="card stat"><div class="top">Expiring in 3 days<span class="ico"><svg class="i"><use href="/static/icons.svg#i-calendar"/></svg></span></div><div class="v skel" id="sSoon">0</div></div>
+      </div>
+
+      <div class="card section-gap">
+        <div class="card-h"><h2>Needs attention</h2><span class="pill" id="dueCount"></span></div>
+        <ul class="list" id="dueList"></ul>
+      </div>
+      <div class="card section-gap">
+        <div class="card-h"><h2>Connections</h2></div>
+        <ul class="conn" id="conn"></ul>
+      </div>
+    </section>
+
+    <!-- Members -->
+    <section id="t-members" hidden>
+      <div class="toolbar">
+        <div class="search"><svg class="i"><use href="/static/icons.svg#i-search"/></svg><input id="search" type="search" placeholder="Search by name, phone or email" aria-label="Search members" autocomplete="off"></div>
+        <div class="seg" id="filters" role="group" aria-label="Filter members"></div>
+      </div>
+      <div class="card"><ul class="list" id="mList"></ul></div>
+    </section>
+
+    <!-- Add / import -->
+    <section id="t-add" hidden>
+      <div class="narrow-stack">
+        <form class="card pad stack" id="addForm" autocomplete="off">
+          <h2>Add a member</h2>
+          <div class="grid-2">
+            <div class="field"><label for="aName">Full name</label><input id="aName" required minlength="2" maxlength="80"></div>
+            <div class="field"><label for="aPhone">WhatsApp number</label><input id="aPhone" type="tel" inputmode="tel" required placeholder="98765 43210"></div>
+            <div class="field"><label for="aEmail">Email <span class="opt">optional</span></label><input id="aEmail" type="email" maxlength="254"></div>
+            <div class="field"><label for="aPlan">Plan</label><select id="aPlan"></select></div>
+            <div class="field"><label for="aStart">Start date</label><input id="aStart" type="date" required></div>
+            <div class="field"><label for="aFees">Fees (₹)</label><input id="aFees" type="number" min="1" step="1" inputmode="numeric" required></div>
+          </div>
+          <label class="check"><input id="aWelcome" type="checkbox" checked> Send a welcome message</label>
+          <div class="form-error" id="addMsg" role="alert"></div>
+          <div><button class="btn" id="addBtn">Add member</button></div>
+        </form>
+
+        <div class="card pad stack">
+          <h2>Import existing members</h2>
+          <p class="muted">Paste one member per line: <code>name, phone, plan, start date, fees, email</code>. Use YYYY-MM-DD for dates. Email is optional. No welcome message is sent.</p>
+          <p class="hint" id="planHint"></p>
+          <textarea id="csv" rows="6" placeholder="Rahul Sharma, 9876543210, Monthly, 2026-12-01, 1500, rahul@example.com" aria-label="Members to import"></textarea>
+          <div id="impMsg" role="status"></div>
+          <div><button class="btn" id="importBtn">Import members</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Send message -->
+    <section id="t-send" hidden>
+      <div class="send-grid">
+        <form class="card pad stack" id="sendForm" autocomplete="off">
+          <fieldset class="field"><legend class="label">Who should get it?</legend><div class="choices" id="audChoices"></div></fieldset>
+          <div class="field" id="sOneWrap" hidden><label for="sMember">Member</label><select id="sMember"></select></div>
+          <div class="field">
+            <label for="sText">Message</label>
+            <textarea id="sText" rows="5" maxlength="500" placeholder="The gym is closed on Monday for the holiday."></textarea>
+            <span class="hint"><span id="sCount">0</span>/500</span>
+          </div>
+          <div class="form-error" id="sMsg" role="alert"></div>
+          <div><button class="btn" id="sBtn"><svg class="i"><use href="/static/icons.svg#i-send"/></svg>Send message</button></div>
+        </form>
+        <aside class="card pad stack preview">
+          <h3>Preview</h3>
+          <div class="chat small"><div class="bub in" id="sPrev"></div></div>
+          <p class="hint">Members who gave an email get this by email too.</p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Bot -->
+    <section id="t-bot" hidden>
+      <div class="card">
+        <div class="card-h"><p class="muted">Try the commands here. The same ones work when the owner texts the gym's WhatsApp number.</p></div>
+        <div class="chat-wrap"><div class="chat" id="chat" aria-live="polite"></div></div>
+        <div class="cmds" id="cmds"><button type="button" data-cmd="report">report</button><button type="button" data-cmd="due">due</button><button type="button" data-cmd="help">help</button><button type="button" data-fill="paid ">paid &lt;name&gt;</button></div>
+        <form class="chat-in" id="chatForm"><input id="chatIn" placeholder="Type a command, like: paid Rahul" autocomplete="off" aria-label="Command"><button class="btn">Send</button></form>
+      </div>
+    </section>
+
+    <!-- Messages -->
+    <section id="t-messages" hidden>
+      <div class="card">
+        <div class="card-h"><h2>Recent messages</h2><span class="hint">Latest 50</span></div>
+        <ul class="list" id="msgList"></ul>
+      </div>
+    </section>
+
+    <!-- QR -->
+    <section id="t-qr" hidden>
+      <div class="card pad qr-wrap print-area">
+        <h2 id="qrTitle"></h2>
+        <div class="qr"><img id="qrImg" alt="QR code that opens the join form" width="260" height="260"></div>
+        <p class="muted">Scan to join</p>
+        <code id="joinUrl"></code>
+        <div class="row noprint"><button class="btn btn-ghost" id="copyBtn"><svg class="i"><use href="/static/icons.svg#i-copy"/></svg>Copy link</button><button class="btn" id="printBtn"><svg class="i"><use href="/static/icons.svg#i-printer"/></svg>Print</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlgTitle">
+  <form method="dialog" class="dlg">
+    <h2 id="dlgTitle"></h2>
+    <div id="dlgBody" class="stack" style="gap:10px"></div>
+    <div class="acts"><button class="btn btn-ghost" value="cancel">Cancel</button><button class="btn" id="dlgOk" value="ok"></button></div>
+  </form>
+</dialog>
+<div class="toasts" id="toasts"></div>
+
 <script>
+(() => {
 const slug = location.pathname.split('/').pop();
 const $ = (id) => document.getElementById(id);
-let token = sessionStorage.getItem('gym-session-' + slug);
-let data = null;
-
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inr = (n) => '₹' + Number(n).toLocaleString('en-IN');
 const dmy = (d) => d.split('-').reverse().join('/');
-const phoneShow = (p) => '+' + p;
+const first = (n) => String(n).split(' ')[0];
+const phoneFmt = (p) => (/^91\d{10}$/.test(p) ? `+91 ${p.slice(2, 7)} ${p.slice(7)}` : '+' + p);
+const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+const ico = (n, c = '') => `<svg class="i ${c}" aria-hidden="true"><use href="/static/icons.svg#i-${n}"/></svg>`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const store = {
+  get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} },
+  del: (k) => { try { sessionStorage.removeItem(k); } catch {} },
+};
+function addMonths(d, n) {
+  const [y, m, dd] = d.split('-').map(Number);
+  const t = m - 1 + n, ny = y + Math.floor(t / 12), nm = ((t % 12) + 12) % 12;
+  const last = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(Math.min(dd, last)).padStart(2, '0')}`;
+}
 
+const KEY = 'gym-session-' + slug;
+const TITLES = { overview: 'Overview', members: 'Members', add: 'Add members', send: 'Send message', bot: 'Owner bot', messages: 'Messages', qr: 'Join QR' };
+let token = store.get(KEY), data = null, tab = 'overview', filter = 'all', query = '', aud = 'all', menuBtn = null, firstLoad = true;
+
+/* ---------- api ---------- */
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', 'x-session': token || '', ...(opts.headers || {}) } });
+  let r;
+  try {
+    r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', 'x-session': token || '', ...(opts.headers || {}) } });
+  } catch { throw new Error('Cannot reach the server. Check your connection and try again.'); }
   const body = await r.json().catch(() => ({}));
-  if (r.status === 401 && token) { logout(false); throw new Error('Session expired, please log in again'); }
-  if (!r.ok) throw new Error(body.error || 'Something went wrong');
+  if (r.status === 401 && token) { logout(false, 'Your session expired. Sign in again.'); throw new Error('Your session expired. Sign in again.'); }
+  if (!r.ok) throw new Error(body.error || 'Something went wrong. Try again.');
   return body;
 }
 const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b || {}) });
 
-function showLogin() {
-  $('app').hidden = true; $('login').hidden = false;
-  fetch(`/api/gyms/${encodeURIComponent(slug)}/public`).then((r) => r.json()).then((g) => { if (g.name) $('loginGym').textContent = g.name; }).catch(() => {});
-  $('pin').focus();
+/* ---------- ui helpers ---------- */
+function toast(msg, type = 'ok') {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.setAttribute('role', type === 'err' ? 'alert' : 'status');
+  t.innerHTML = ico(type === 'err' ? 'alert' : 'check', type) + '<span></span>';
+  t.lastChild.textContent = msg;
+  $('toasts').append(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 260); }, type === 'err' ? 6500 : 3800);
 }
-function logout(call = true) {
-  if (call && token) post('/api/logout').catch(() => {});
-  token = null; sessionStorage.removeItem('gym-session-' + slug); showLogin();
+async function busy(btn, fn) {
+  if (!btn || btn.classList.contains('is-loading')) return;
+  btn.classList.add('is-loading'); btn.disabled = true;
+  try { return await fn(); } finally { btn.classList.remove('is-loading'); btn.disabled = false; }
+}
+function ask({ title, body, ok = 'Confirm', danger = false }) {
+  return new Promise((resolve) => {
+    const d = $('dlg');
+    $('dlgTitle').textContent = title;
+    $('dlgBody').innerHTML = body;
+    const b = $('dlgOk');
+    b.textContent = ok;
+    b.className = 'btn' + (danger ? ' btn-danger' : '');
+    d.returnValue = '';
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
+    d.showModal();
+    b.focus();
+  });
+}
+function countUp(el, to, fmt = (n) => Math.round(n).toLocaleString('en-IN')) {
+  el.classList.remove('skel');
+  const from = Number(el.dataset.v || 0);
+  el.dataset.v = to;
+  if (reduceMotion() || from === to) { el.textContent = fmt(to); return; }
+  const t0 = performance.now(), dur = 700;
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = fmt(from + (to - from) * e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
-$('loginBtn').onclick = async () => {
-  $('loginErr').textContent = '';
+/* ---------- member helpers ---------- */
+const find = (id) => data.members.find((m) => m.id === id);
+const planMonths = (m) => (data.gym.plans[m.plan] || {}).months || 1;
+const leftDays = (m) => -m.days_overdue;
+function ring(m) {
+  const left = leftDays(m), total = Math.max(1, Math.round(planMonths(m) * 30.4));
+  let cls, p, txt;
+  if (!m.active) { cls = 'off'; p = 0; txt = '–'; }
+  else if (left < 0) { cls = 'red'; p = 100; txt = '!'; }
+  else if (left === 0) { cls = 'red'; p = 4; txt = '0'; }
+  else { cls = left <= 3 ? 'yellow' : 'green'; p = Math.max(5, Math.min(100, (left / total) * 100)); txt = left; }
+  return `<span class="ring ${cls}" style="--p:${p.toFixed(1)}" aria-hidden="true"><svg viewBox="0 0 36 36"><circle class="trk" cx="18" cy="18" r="15.9155"/><circle class="arc" cx="18" cy="18" r="15.9155" pathLength="100"/></svg><b>${txt}</b></span>`;
+}
+function whenInfo(m) {
+  const left = leftDays(m);
+  if (!m.active) return { t: 'Inactive', tone: 'off' };
+  if (left < 0) return { t: `Expired ${plural(-left, 'day', 'days')} ago`, tone: 'red' };
+  if (left === 0) return { t: 'Expires today', tone: 'red' };
+  if (left === 1) return { t: 'Expires tomorrow', tone: 'yellow' };
+  if (left <= 3) return { t: `Expires in ${left} days`, tone: 'yellow' };
+  return { t: `Expires in ${left} days`, tone: '' };
+}
+function memberRow(m) {
+  const w = whenInfo(m), left = leftDays(m), name = esc(m.name);
+  const remind = m.active && left <= 3 ? `<button class="btn btn-ghost btn-sm" data-act="remind" data-id="${m.id}">${ico('bell')}Remind</button>` : '';
+  const main = m.active
+    ? `<button class="btn btn-soft btn-sm" data-act="cash" data-id="${m.id}">${ico('check')}Mark paid</button>`
+    : `<button class="btn btn-soft btn-sm" data-act="toggle" data-active="0" data-id="${m.id}">${ico('power')}Activate</button>`;
+  return `<li class="mrow">${ring(m)}
+    <div class="who"><b>${name}</b><span class="meta">${esc(m.plan)} · ${inr(m.fees)} · ${esc(phoneFmt(m.phone))}</span>${m.email ? `<span class="meta">${esc(m.email)}</span>` : ''}</div>
+    <div class="when ${w.tone ? 't-' + w.tone : ''}">${w.t}<small>${dmy(m.expiry_date)}</small></div>
+    <div class="acts">${remind}${main}<button class="btn btn-ghost btn-sm btn-icon" data-act="menu" data-id="${m.id}" aria-label="More actions for ${name}" aria-haspopup="menu" aria-expanded="false">${ico('more')}</button></div></li>`;
+}
+
+/* ---------- views ---------- */
+async function showLogin(msg) {
+  $('app').hidden = true; $('login').hidden = false;
+  document.title = 'Sign in';
   try {
-    const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: $('pin').value }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error);
-    token = d.token; sessionStorage.setItem('gym-session-' + slug, token); $('pin').value = '';
-    await load();
-  } catch (e) { $('loginErr').textContent = e.message; }
+    const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/public`);
+    if (!r.ok) throw 0;
+    const g = await r.json();
+    $('loginGym').textContent = g.name; document.title = g.name + ' · Sign in';
+    $('loginForm').hidden = false; $('loginMissing').hidden = true;
+    $('pin').focus();
+  } catch { $('loginForm').hidden = true; $('loginMissing').hidden = false; }
+  if (msg) $('loginErr').textContent = msg;
+}
+function logout(call = true, msg) {
+  if (call && token) post('/api/logout').catch(() => {});
+  token = null; store.del(KEY); data = null; firstLoad = true;
+  showLogin(msg);
+}
+$('loginForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('loginErr').textContent = '';
+  await busy($('loginBtn'), async () => {
+    try {
+      const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: $('pin').value }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Incorrect PIN');
+      token = d.token; store.set(KEY, token); $('pin').value = '';
+      await load();
+    } catch (err) {
+      $('loginErr').textContent = err.message;
+      const c = $('loginForm'); c.classList.remove('shake'); void c.offsetWidth; c.classList.add('shake');
+      $('pin').select();
+    }
+  });
 };
-$('pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click(); });
 $('logout').onclick = () => logout();
-$('refresh').onclick = () => load();
+$('refresh').onclick = (e) => busy(e.currentTarget, () => load().catch((err) => toast(err.message, 'err')));
 
 async function load() {
   data = await api('/api/dashboard');
   $('login').hidden = true; $('app').hidden = false;
   $('gymName').textContent = data.gym.name;
   document.title = data.gym.name + ' · Dashboard';
-  $('modes').textContent = `WhatsApp: ${data.whatsappLive ? 'live' : 'dev'} · Payments: ${data.paymentsLive ? 'Razorpay' : 'demo'} · Email: ${data.emailLive ? 'live' : 'dev'}`;
-  renderStats(); renderDue(); renderMembers(); renderPlans(); fillMemberSelect();
-  $('qrImg').src = `/api/gyms/${encodeURIComponent(slug)}/qr.svg`;
-  $('joinUrl').textContent = data.joinUrl;
+  const d = new Date(data.today + 'T00:00:00');
+  $('pageSub').textContent = data.gym.name + ' · ' + d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+  renderOverview(); renderFilters(); renderMembers(true); renderPlans(); renderAudience(); renderConn(); renderQr();
   loadMessages();
+  const n = data.due.length;
+  $('dueBadge').hidden = !n; $('dueBadge').textContent = n;
+  if (firstLoad) { firstLoad = false; setTab(location.hash.slice(1) in TITLES ? location.hash.slice(1) : 'overview', true); }
 }
 
-function renderStats() {
-  const s = data.stats;
-  const tiles = [
-    ['Active members', s.active, ''], ['Fees due', s.dueCount, 'r'], ['Pending amount', inr(s.dueAmount), 'y'],
-    ['Joined this month', s.joinedThisMonth, ''], ['Joined today', s.joinedToday, ''], ['Reminders sent today', s.remindersToday, ''],
-    ['Expiring in 3 days', s.expiringSoon, ''], ['Collected this month', inr(s.collectedThisMonth), 'y'],
+function renderOverview() {
+  const s = data.stats, rupee = (n) => inr(Math.round(n));
+  countUp($('sCollected'), s.collectedThisMonth, rupee);
+  countUp($('sActive'), s.active);
+  countUp($('sMonth'), s.joinedThisMonth);
+  countUp($('sToday'), s.joinedToday);
+  countUp($('sRem'), s.remindersToday);
+  countUp($('sSoon'), s.expiringSoon);
+  countUp($('dueAmt'), s.dueAmount, rupee);
+  $('dueSub').textContent = s.dueCount ? `from ${plural(s.dueCount, 'member', 'members')}` : 'Everyone is paid up';
+  $('dueCount').textContent = s.dueCount ? plural(s.dueCount, 'member', 'members') : 'All clear';
+  $('dueCount').className = 'pill ' + (s.dueCount ? 'pill-red' : 'pill-green');
+  $('dueList').classList.toggle('still', !firstLoad && false);
+  $('dueList').innerHTML = data.due.length
+    ? data.due.map(memberRow).join('')
+    : `<li class="empty"><b>You're all caught up</b>Nobody has fees due today.</li>`;
+}
+
+function renderConn() {
+  const rows = [
+    ['chat', 'WhatsApp', data.whatsappLive, 'Messages are sent through WhatsApp.', 'Messages are saved in the Messages tab and not sent.'],
+    ['mail', 'Email', data.emailLive, 'Receipts and notices are emailed to members who gave an address.', 'Emails are saved in the Messages tab and not sent.'],
+    ['card', 'Payments', data.paymentsLive, 'Payment links open Razorpay checkout.', 'Payment links open a test page. No real money moves.'],
   ];
-  $('stats').innerHTML = tiles.map(([k, v, c]) => `<div class="card stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+  $('conn').innerHTML = rows.map(([i, n, live, a, b]) => `<li>${ico(i)}<div class="grow"><b>${n}</b><p>${live ? a : b}</p></div><span class="pill ${live ? 'pill-green' : 'pill-yellow'}">${live ? 'Live' : 'Demo mode'}</span></li>`).join('');
 }
 
-function dueText(m) { return m.days_overdue === 0 ? 'expires today' : `${m.days_overdue} days overdue`; }
-
-function renderDue() {
-  if (!data.due.length) { $('dueList').innerHTML = '<div class="mut">🎉 No fees are due.</div>'; return; }
-  $('dueList').innerHTML = data.due.map((m) => `
-    <div class="row">
-      <div class="grow"><div class="nm">${esc(m.name)}</div><div class="sub">${inr(m.fees)} · ${dueText(m)}</div></div>
-      <a class="btn sm" href="tel:+${esc(m.phone)}">📞 Call</a>
-      <button class="sm sec" data-act="remind" data-id="${m.id}">Remind</button>
-      <button class="sm sec" data-act="cash" data-id="${m.id}">Mark cash paid</button>
-    </div>`).join('');
+function renderFilters() {
+  const ms = data.members;
+  const c = { all: ms.length, active: ms.filter((m) => m.active && leftDays(m) > 0).length, due: ms.filter((m) => m.active && leftDays(m) <= 0).length, inactive: ms.filter((m) => !m.active).length };
+  $('filters').innerHTML = [['all', 'All'], ['active', 'Active'], ['due', 'Due'], ['inactive', 'Inactive']]
+    .map(([k, l]) => `<button type="button" data-f="${k}" aria-pressed="${filter === k}">${l}<span>${c[k]}</span></button>`).join('');
 }
-
-function renderMembers() {
-  const q = $('search').value.trim().toLowerCase();
-  const rows = data.members.filter((m) => !q || m.name.toLowerCase().includes(q) || m.phone.includes(q.replace(/\D/g, '') || '\u0000'));
-  $('mBody').innerHTML = rows.map((m) => {
-    const st = !m.active ? '<span class="badge b-off">Inactive</span>' : m.days_overdue >= 0 ? '<span class="badge b-due">Due</span>' : '<span class="badge b-ok">Active</span>';
-    return `<tr><td>${esc(m.name)}${m.email ? `<div class="sub">${esc(m.email)}</div>` : ''}</td><td>${phoneShow(esc(m.phone))}</td><td>${esc(m.plan)}</td><td>${inr(m.fees)}</td><td>${dmy(m.expiry_date)}</td><td>${st}</td>
-      <td><button class="sm sec" data-act="cash" data-id="${m.id}">Cash</button> <button class="sm sec" data-act="toggle" data-id="${m.id}" data-active="${m.active ? 1 : 0}">${m.active ? 'Deactivate' : 'Activate'}</button> <button class="sm sec" data-act="msg" data-id="${m.id}">Message</button> <button class="sm sec" data-act="delete" data-id="${m.id}">Delete</button></td></tr>`;
-  }).join('') || '<tr><td colspan="7" class="mut">No members found</td></tr>';
+function renderMembers(animate) {
+  const q = query.trim().toLowerCase(), digits = q.replace(/\D/g, '');
+  const rows = data.members.filter((m) => {
+    const l = leftDays(m);
+    if (filter === 'active' && !(m.active && l > 0)) return false;
+    if (filter === 'due' && !(m.active && l <= 0)) return false;
+    if (filter === 'inactive' && m.active) return false;
+    return !q || m.name.toLowerCase().includes(q) || (m.email || '').includes(q) || (digits && m.phone.includes(digits));
+  });
+  const el = $('mList');
+  el.classList.toggle('still', !animate);
+  el.innerHTML = rows.length ? rows.map(memberRow).join('')
+    : `<li class="empty"><b>No members found</b>${data.members.length ? 'Try a different search or filter.' : 'Add your first member to get started.'}</li>`;
 }
-$('search').oninput = renderMembers;
+$('search').oninput = (e) => { query = e.target.value; renderMembers(false); };
+$('filters').onclick = (e) => { const b = e.target.closest('[data-f]'); if (!b) return; filter = b.dataset.f; renderFilters(); renderMembers(false); };
 
 function renderPlans() {
-  const plans = data.gym.plans;
-  const cur = $('aPlan').value;
-  $('aPlan').innerHTML = Object.entries(plans).map(([k, v]) => `<option value="${esc(k)}">${esc(k)} · ₹${v.fees}</option>`).join('');
+  const plans = data.gym.plans, cur = $('aPlan').value;
+  $('aPlan').innerHTML = Object.entries(plans).map(([k, v]) => `<option value="${esc(k)}">${esc(k)} · ${inr(v.fees)}</option>`).join('');
   if (cur && plans[cur]) $('aPlan').value = cur;
-  $('aFees').value = plans[$('aPlan').value].fees;
+  if (!$('aFees').value) $('aFees').value = plans[$('aPlan').value].fees;
   if (!$('aStart').value) $('aStart').value = data.today;
+  $('planHint').textContent = 'Plan names: ' + Object.keys(plans).join(', ');
 }
 $('aPlan').onchange = () => { $('aFees').value = data.gym.plans[$('aPlan').value].fees; };
 
-// Row actions (event delegation)
-document.addEventListener('click', async (e) => {
-  const b = e.target.closest('button[data-act]'); if (!b) return;
-  const id = b.dataset.id; b.disabled = true;
-  try {
-    if (b.dataset.act === 'cash') {
-      if (!confirm('Record this cash payment and renew the plan?')) { b.disabled = false; return; }
-      await post(`/api/members/${id}/cash`);
-    } else if (b.dataset.act === 'remind') {
-      await post(`/api/members/${id}/remind`); b.textContent = 'Sent ✓';
-      loadMessages(); return;
-    } else if (b.dataset.act === 'toggle') {
-      await post(`/api/members/${id}/active`, { active: b.dataset.active !== '1' });
-    } else if (b.dataset.act === 'delete') {
-      const m = data.members.find((x) => String(x.id) === id);
-      if (!confirm(`Permanently delete ${m ? m.name : 'this member'} and all their payment records? This cannot be undone. (Use Deactivate to keep the records.)`)) { b.disabled = false; return; }
-      await api(`/api/members/${id}`, { method: 'DELETE' });
-    } else if (b.dataset.act === 'msg') {
-      openMessage(id); b.disabled = false; return;
-    }
-    await load();
-  } catch (err) { alert(err.message); b.disabled = false; }
+function renderQr() {
+  $('qrTitle').textContent = data.gym.name;
+  $('qrImg').src = `/api/gyms/${encodeURIComponent(slug)}/qr.svg`;
+  $('joinUrl').textContent = data.joinUrl;
+}
+$('copyBtn').onclick = async () => {
+  try { await navigator.clipboard.writeText(data.joinUrl); toast('Link copied'); }
+  catch { toast('Could not copy. Select the link and copy it by hand.', 'err'); }
+};
+$('printBtn').onclick = () => window.print();
+
+/* ---------- tabs ---------- */
+function setTab(t, silent) {
+  tab = t;
+  document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.t === t)));
+  document.querySelectorAll('main section').forEach((s) => {
+    const on = s.id === 't-' + t;
+    s.hidden = !on;
+    if (on && !silent) { s.classList.remove('enter'); void s.offsetWidth; s.classList.add('enter'); }
+  });
+  $('pageTitle').textContent = TITLES[t];
+  try { history.replaceState(null, '', '#' + t); } catch {}
+  if (t === 'messages') loadMessages();
+  if (t === 'bot' && !$('chat').children.length) bubble('Send a command, or tap one below. Try “report”.', false);
+  closeMenu();
+  window.scrollTo({ top: 0 });
+}
+$('tabs').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (b) setTab(b.dataset.t); };
+
+/* ---------- row actions ---------- */
+function openMenu(btn, m) {
+  closeMenu();
+  const el = document.createElement('div');
+  el.className = 'menu'; el.id = 'menu'; el.setAttribute('role', 'menu');
+  el.innerHTML = `<a role="menuitem" href="tel:+${esc(m.phone)}">${ico('phone')}Call</a>
+    <button role="menuitem" data-act="msg" data-id="${m.id}">${ico('send')}Send message</button>
+    ${m.active ? `<button role="menuitem" data-act="remind" data-id="${m.id}">${ico('bell')}Send reminder</button>` : ''}
+    <button role="menuitem" data-act="toggle" data-id="${m.id}" data-active="${m.active ? 1 : 0}">${ico('power')}${m.active ? 'Deactivate' : 'Activate'}</button>
+    <hr><button role="menuitem" class="danger" data-act="delete" data-id="${m.id}">${ico('trash')}Delete…</button>`;
+  document.body.append(el);
+  const r = btn.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.min(Math.max(8, r.right - w), innerWidth - w - 8) + 'px';
+  el.style.top = (r.bottom + 6 + h > innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+  btn.setAttribute('aria-expanded', 'true'); menuBtn = btn;
+  el.querySelector('a,button').focus();
+}
+function closeMenu() {
+  const m = $('menu'); if (m) m.remove();
+  if (menuBtn) { menuBtn.setAttribute('aria-expanded', 'false'); menuBtn = null; }
+}
+document.addEventListener('keydown', (e) => {
+  const m = $('menu'); if (!m) return;
+  if (e.key === 'Escape') { const b = menuBtn; closeMenu(); b && b.focus(); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const items = [...m.querySelectorAll('a,button')], i = items.indexOf(document.activeElement);
+    items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+  }
 });
 
-$('runRem').onclick = async () => {
-  $('runMsg').textContent = '…';
-  try { const r = await post('/api/reminders/run'); $('runMsg').textContent = `${r.sent} reminders sent` + (r.failures.length ? `, ${r.failures.length} failed` : ''); await load(); }
-  catch (e) { $('runMsg').textContent = e.message; }
-};
-
-$('addForm').onsubmit = async (e) => {
-  e.preventDefault(); $('addMsg').className = 'err'; $('addMsg').textContent = '';
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) { if (!e.target.closest('.menu')) closeMenu(); return; }
+  const act = b.dataset.act, id = Number(b.dataset.id), m = find(id);
+  if (act === 'menu') { const wasOpen = menuBtn === b; closeMenu(); if (!wasOpen && m) openMenu(b, m); return; }
+  closeMenu();
+  if (!m) return;
   try {
-    await post('/api/members', { name: $('aName').value, phone: $('aPhone').value, email: $('aEmail').value, plan: $('aPlan').value, startDate: $('aStart').value, fees: Number($('aFees').value), sendWelcome: $('aWelcome').checked });
-    $('addMsg').className = 'ok'; $('addMsg').textContent = 'Member added ✓';
-    $('aName').value = ''; $('aPhone').value = ''; $('aEmail').value = ''; await load();
-  } catch (err) { $('addMsg').textContent = err.message; }
-};
+    if (act === 'cash') await cash(m, b);
+    else if (act === 'remind') await busy(b, async () => {
+      await post(`/api/members/${id}/remind`);
+      toast(data.whatsappLive ? `Reminder sent to ${first(m.name)}.` : `Reminder for ${first(m.name)} saved in Messages. Demo mode doesn't send it.`);
+      loadMessages();
+    });
+    else if (act === 'toggle') await busy(b, async () => {
+      const on = b.dataset.active !== '1';
+      await post(`/api/members/${id}/active`, { active: on });
+      toast(`${first(m.name)} is now ${on ? 'active' : 'inactive'}.`);
+      await load();
+    });
+    else if (act === 'delete') {
+      const ok = await ask({ title: `Delete ${first(m.name)}?`, danger: true, ok: 'Delete member',
+        body: `<p>This permanently removes <b>${esc(m.name)}</b> with their payments, reminders and message history. You can't undo it.</p><p class="muted">To keep the records, deactivate the member instead.</p>` });
+      if (!ok) return;
+      await api(`/api/members/${id}`, { method: 'DELETE' });
+      toast(`${m.name} was deleted.`); await load();
+    }
+    else if (act === 'msg') { aud = 'one'; renderAudience(); $('sMember').value = String(id); syncAudience(); setTab('send'); $('sText').focus(); }
+    else if (act === 'expand') { const body = b.previousElementSibling; const open = body.classList.toggle('open'); b.textContent = open ? 'Show less' : 'Show more'; }
+  } catch (err) { toast(err.message, 'err'); }
+});
 
-$('importBtn').onclick = async () => {
-  $('impMsg').className = 'err'; $('impMsg').textContent = '';
+async function cash(m, b) {
+  const base = m.days_overdue <= 0 ? m.expiry_date : data.today;
+  const next = addMonths(base, planMonths(m));
+  const ok = await ask({ title: 'Record a cash payment', ok: 'Record payment',
+    body: `<p><b>${esc(m.name)}</b> paid <b>${inr(m.fees)}</b> in cash.</p><p class="muted">Their ${esc(m.plan)} plan renews until <b>${dmy(next)}</b>.${m.email ? ' A receipt goes to their email.' : ''}</p>` });
+  if (!ok) return;
+  await busy(b, async () => {
+    const r = await post(`/api/members/${m.id}/cash`);
+    toast(`Payment recorded. ${first(m.name)} is paid until ${dmy(r.expiry_date)}.`);
+    await load();
+  });
+}
+
+$('runRem').onclick = (e) => busy(e.currentTarget, async () => {
+  try {
+    const r = await post('/api/reminders/run');
+    if (!r.sent && !r.failures.length) toast('No reminders are due right now.');
+    else toast(data.whatsappLive ? `${plural(r.sent, 'reminder', 'reminders')} sent.` : `${plural(r.sent, 'reminder', 'reminders')} saved in Messages. Demo mode doesn't send them.`, r.failures.length ? 'err' : 'ok');
+    if (r.failures.length) toast(`${plural(r.failures.length, 'reminder', 'reminders')} failed. See the Messages tab.`, 'err');
+    await load();
+  } catch (err) { toast(err.message, 'err'); }
+});
+
+/* ---------- add + import ---------- */
+$('addForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('addMsg').textContent = '';
+  await busy($('addBtn'), async () => {
+    try {
+      const name = $('aName').value.trim();
+      await post('/api/members', { name, phone: $('aPhone').value, email: $('aEmail').value, plan: $('aPlan').value, startDate: $('aStart').value, fees: Number($('aFees').value), sendWelcome: $('aWelcome').checked });
+      toast(`${name} was added.`);
+      $('aName').value = ''; $('aPhone').value = ''; $('aEmail').value = ''; $('aName').focus();
+      await load();
+    } catch (err) { $('addMsg').textContent = err.message; }
+  });
+};
+$('importBtn').onclick = (e) => busy(e.currentTarget, async () => {
+  const out = $('impMsg'); out.className = ''; out.textContent = '';
   const rows = $('csv').value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     const [name, phone, plan, startDate, fees, email] = l.split(',').map((x) => x.trim());
     return { name, phone, plan, startDate, fees: fees ? Number(fees) : undefined, email };
   });
-  if (!rows.length) { $('impMsg').textContent = 'Paste some rows first'; return; }
+  if (!rows.length) { out.className = 'form-error'; out.textContent = 'Paste at least one line first.'; return; }
   try {
     const r = await post('/api/members/import', { rows });
-    $('impMsg').className = r.errors.length ? 'err' : 'ok';
-    $('impMsg').textContent = `${r.imported} imported` + (r.errors.length ? ' · errors: ' + r.errors.map((x) => `line ${x.row}: ${x.error}`).join('; ') : ' ✓');
+    if (r.imported) toast(`${plural(r.imported, 'member', 'members')} imported.`);
+    if (r.errors.length) { out.className = 'form-error'; out.innerHTML = `<b>${plural(r.errors.length, 'line was', 'lines were')} skipped:</b><br>` + r.errors.map((x) => `Line ${x.row}: ${esc(x.error)}`).join('<br>'); }
+    else $('csv').value = '';
     if (r.imported) await load();
-  } catch (err) { $('impMsg').textContent = err.message; }
-};
+  } catch (err) { out.className = 'form-error'; out.textContent = err.message; }
+});
 
-// Bot simulator
-function bubble(text, me) { const d = document.createElement('div'); d.className = 'bub ' + (me ? 'me' : 'bot'); d.textContent = text; $('chat').appendChild(d); $('chat').scrollTop = 1e9; }
-$('chatForm').onsubmit = async (e) => {
-  e.preventDefault(); const t = $('chatIn').value.trim(); if (!t) return; $('chatIn').value = ''; bubble(t, true);
-  try { const r = await post('/api/bot/simulate', { text: t }); bubble(r.reply, false); if (/^paid/i.test(t)) load(); } catch (err) { bubble('⚠️ ' + err.message, false); }
-};
-
-async function loadMessages() {
-  try {
-    const rows = await api('/api/messages');
-    $('msgList').innerHTML = rows.map((m) => `<div class="row" style="align-items:flex-start"><div class="grow">
-      <div class="nm">${m.channel === 'email' ? '✉️ ' : ''}${esc(m.member || (m.channel === 'email' ? m.to_phone : '+' + m.to_phone))} <span class="badge ${m.status === 'failed' ? 'b-due' : 'b-ok'}">${esc(m.kind)} · ${esc(m.status)}</span></div>
-      <div class="msg">${esc(m.body)}</div>${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}</div></div>`).join('') || '<div class="mut">No messages sent yet.</div>';
-  } catch {}
+/* ---------- send message ---------- */
+function audiences() {
+  const act = data.members.filter((m) => m.active);
+  return {
+    all: { t: 'All active members', list: act },
+    due: { t: 'Fees due', list: data.due },
+    expiring: { t: 'Expiring in 3 days', list: act.filter((m) => leftDays(m) >= 1 && leftDays(m) <= 3) },
+    one: { t: 'One member', list: [] },
+  };
 }
-
-// Send message tab
-function recipientCount(aud) {
-  const ms = data.members.filter((m) => m.active);
-  if (aud === 'all') return ms.length;
-  if (aud === 'due') return data.due.length;
-  if (aud === 'expiring') return ms.filter((m) => m.days_overdue < 0 && m.days_overdue >= -3).length;
-  return 1;
-}
-function fillMemberSelect() {
+function renderAudience() {
+  const a = audiences();
+  $('audChoices').innerHTML = Object.entries(a).map(([k, v]) =>
+    `<label class="choice"><input type="radio" name="aud" value="${k}" ${aud === k ? 'checked' : ''}><b>${v.t}</b><span>${k === 'one' ? 'Pick from your list' : plural(v.list.length, 'person', 'people')}</span></label>`).join('');
   const cur = $('sMember').value;
   $('sMember').innerHTML = data.members.map((m) => `<option value="${m.id}">${esc(m.name)} (…${esc(m.phone.slice(-4))})</option>`).join('');
   if (cur) $('sMember').value = cur;
+  syncAudience();
 }
-$('sAud').onchange = () => { $('sOneWrap').hidden = $('sAud').value !== 'one'; };
-$('sText').oninput = () => { $('sCount').textContent = $('sText').value.length; };
-function openMessage(id) {
-  document.querySelector('#tabs button[data-t="send"]').click();
-  $('sAud').value = 'one'; $('sAud').onchange(); $('sMember').value = id; $('sText').focus();
+function syncAudience() {
+  $('sOneWrap').hidden = aud !== 'one';
+  const a = audiences();
+  let who = a[aud].list[0];
+  if (aud === 'one') who = find(Number($('sMember').value));
+  const text = $('sText').value.trim() || 'your message appears here.';
+  $('sPrev').textContent = `Hi ${who ? first(who.name) : 'there'},\n${text}\n— ${data.gym.name}`;
+  $('sCount').textContent = $('sText').value.length;
 }
+$('audChoices').addEventListener('change', (e) => { aud = e.target.value; syncAudience(); });
+$('sMember').onchange = syncAudience;
+$('sText').oninput = syncAudience;
 $('sendForm').onsubmit = async (e) => {
-  e.preventDefault(); $('sMsg').className = 'err'; $('sMsg').textContent = '';
-  const aud = $('sAud').value, text = $('sText').value.trim();
-  if (!text) { $('sMsg').textContent = 'Type a message first'; return; }
-  const n = recipientCount(aud);
-  if (!n) { $('sMsg').textContent = 'No members match this audience'; return; }
-  if (!confirm(`Send this message to ${n} member${n === 1 ? '' : 's'}?`)) return;
-  $('sBtn').disabled = true;
+  e.preventDefault();
+  $('sMsg').textContent = '';
+  const text = $('sText').value.trim(), a = audiences()[aud], n = aud === 'one' ? 1 : a.list.length;
+  if (!text) { $('sMsg').textContent = 'Type a message first.'; $('sText').focus(); return; }
+  if (!n) { $('sMsg').textContent = 'No members match this group.'; return; }
+  const ok = await ask({ title: 'Send this message?', ok: 'Send message',
+    body: `<p>It goes to <b>${plural(n, 'member', 'members')}</b>${aud === 'one' ? '' : ' (' + a.t.toLowerCase() + ')'}.</p><blockquote class="quote">${esc(text)}</blockquote>` });
+  if (!ok) return;
+  await busy($('sBtn'), async () => {
+    try {
+      const r = await post('/api/messages/send', { audience: aud, memberId: aud === 'one' ? Number($('sMember').value) : undefined, text });
+      if (r.failed) toast(`Sent to ${r.sent} of ${r.recipients}. ${r.failed} failed. See the Messages tab.`, 'err');
+      else toast(data.whatsappLive ? `Sent to ${plural(r.sent, 'member', 'members')}.` : `${plural(r.sent, 'message', 'messages')} saved in Messages. Demo mode doesn't send them.`);
+      $('sText').value = ''; syncAudience(); loadMessages();
+    } catch (err) { $('sMsg').textContent = err.message; }
+  });
+};
+
+/* ---------- bot ---------- */
+function bubble(text, me) {
+  const d = document.createElement('div');
+  d.className = 'bub ' + (me ? 'out' : 'in'); d.textContent = text;
+  $('chat').append(d); $('chat').scrollTop = $('chat').scrollHeight;
+  return d;
+}
+async function runCmd(text) {
+  bubble(text, true);
+  const t = document.createElement('div'); t.className = 'bub in typing'; t.innerHTML = '<i></i><i></i><i></i>';
+  $('chat').append(t); $('chat').scrollTop = $('chat').scrollHeight;
   try {
-    const r = await post('/api/messages/send', { audience: aud, memberId: aud === 'one' ? Number($('sMember').value) : undefined, text });
-    $('sMsg').className = 'ok';
-    $('sMsg').textContent = `Sent to ${r.sent} of ${r.recipients}` + (r.failed ? ` · ${r.failed} failed (see the Messages tab)` : ' ✓');
-    $('sText').value = ''; $('sCount').textContent = '0'; loadMessages();
-  } catch (err) { $('sMsg').textContent = err.message; }
-  $('sBtn').disabled = false;
+    const [r] = await Promise.all([post('/api/bot/simulate', { text }), sleep(reduceMotion() ? 0 : 500)]);
+    t.remove(); bubble(r.reply, false);
+    if (/^paid\b/i.test(text)) load();
+  } catch (err) { t.remove(); bubble(err.message, false); }
+}
+$('chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('chatIn').value.trim(); if (!v) return; $('chatIn').value = ''; runCmd(v); };
+$('cmds').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.cmd) runCmd(b.dataset.cmd);
+  else { $('chatIn').value = b.dataset.fill; $('chatIn').focus(); }
 };
 
-// Tabs
-$('tabs').onclick = (e) => {
-  const b = e.target.closest('button[data-t]'); if (!b) return;
-  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
-  document.querySelectorAll('section[id^="t-"]').forEach((s) => (s.hidden = s.id !== 't-' + b.dataset.t));
-  if (b.dataset.t === 'messages') loadMessages();
-};
+/* ---------- messages ---------- */
+const KINDS = { welcome: 'Welcome', before3: 'Reminder, 3 days before', today: 'Reminder, expires today', after3: 'Reminder, 3 days after', announcement: 'Announcement', receipt: 'Receipt', bot: 'Bot reply', manual: 'Message' };
+async function loadMessages() {
+  try {
+    const rows = await api('/api/messages');
+    $('msgList').innerHTML = rows.length ? rows.map((m) => {
+      const email = m.channel === 'email';
+      const st = m.status === 'sent' ? ['Sent', 'pill-green'] : m.status === 'failed' ? ['Failed', 'pill-red'] : ['Not sent (demo)', 'pill-yellow'];
+      const when = new Date(m.created_at.replace(' ', 'T') + 'Z').toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      const long = m.body.length > 140 || m.body.split('\n').length > 3;
+      return `<li class="msg"><span class="msg-ico ${email ? 'email' : ''}">${ico(email ? 'mail' : 'chat')}</span><div class="msg-main">
+        <div class="msg-h"><b>${esc(m.member || (email ? m.to_phone : phoneFmt(m.to_phone)))}</b><span class="pill ${st[1]}">${st[0]}</span></div>
+        <div class="msg-meta">${KINDS[m.kind] || 'Message'} · ${email ? 'Email' : 'WhatsApp'} · ${when}</div>
+        <div class="msg-body">${esc(m.body)}</div>${long ? '<button class="link" data-act="expand" data-id="0" style="justify-self:start">Show more</button>' : ''}
+        ${m.error ? `<div class="form-error">${esc(m.error)}</div>` : ''}</div></li>`;
+    }).join('') : `<li class="empty"><b>No messages yet</b>Welcome messages, reminders and receipts show up here.</li>`;
+  } catch {}
+}
 
-if (token) load().catch(showLogin); else showLogin();
+/* ---------- start ---------- */
+if (token) load().catch(() => showLogin()); else showLogin();
+})();
 </script>
 </body></html>

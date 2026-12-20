@@ -48,6 +48,7 @@ Copy `.env.example` and set:
    - `gym_reminder_today`: {{1}} name, {{2}} gym, {{3}} pay link
    - `gym_reminder_after`: {{1}} name, {{2}} gym, {{3}} pay link
    - `gym_announcement`: {{1}} name, {{2}} gym, {{3}} message (used by the dashboard's Send message tab)
+     Suggested body (Meta rejects bodies that start or end with a variable): `Hi {{1}}, {{3}} Thank you, {{2}}.`
    Owner replies (report / paid) are plain text inside the 24h window the owner opens by messaging the bot.
 3. **Razorpay** (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`). Add a webhook to `https://<BASE_URL>/webhooks/razorpay` for the `payment_link.paid` event. Once keys are set, the demo checkout is disabled.
 4. Run behind HTTPS (Caddy / nginx / a PaaS) and keep `data/gym.db` on a persistent disk; back it up.

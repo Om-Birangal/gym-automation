@@ -20,7 +20,7 @@ function renderText(kind, { name, gym, plan, start, expiry, fees, link, message 
     case 'after3':
       return `${name}, your plan has expired. Come back, your renewal link is ready 🙌\n💳 Pay ₹${fees}: ${link}`;
     case 'announcement':
-      return `Hi ${name}, ${message}\n— ${gym}`;
+      return `Hi ${name},\n${message}\n— ${gym}`;
     default:
       throw new Error('unknown message kind ' + kind);
   }

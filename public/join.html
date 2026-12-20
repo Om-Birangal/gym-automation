@@ -1,81 +1,102 @@
 <!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0E1A33">
 <title>Join gym</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%232450F0' stroke-width='4.5'/%3E%3Ccircle cx='16' cy='16' r='2.3' fill='%232450F0'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/static/style.css">
-</head><body>
-<div class="wrap narrow">
-  <div id="loading" class="mut">Loading…</div>
+</head>
+<body>
+<main class="page-center">
+  <div class="sheet">
+    <header class="sheet-h hero-band">
+      <span class="mark"><svg class="i" aria-hidden="true"><use href="/static/icons.svg#mark"/></svg></span>
+      <div><h1 id="gymName">Join</h1><p id="sub">Loading…</p></div>
+    </header>
 
-  <form id="form" hidden autocomplete="off">
-    <span class="pill">NEW MEMBER</span>
-    <h1 id="gymName"></h1>
-    <p class="mut">Fill in 5 details. We handle the rest.</p>
+    <div class="sheet-b" id="missing" hidden>
+      <div class="empty"><b>We can't find that gym</b>Check the QR code or ask the front desk for the right link.</div>
+    </div>
 
-    <label for="name">1 · Name</label>
-    <input id="name" required minlength="2" maxlength="80" autocomplete="name">
+    <form class="sheet-b" id="form" hidden autocomplete="off" novalidate>
+      <div class="field"><label for="name">Full name</label><input id="name" required minlength="2" maxlength="80" autocomplete="name"></div>
+      <div class="field"><label for="phone">WhatsApp number</label><input id="phone" required type="tel" inputmode="tel" placeholder="98765 43210" autocomplete="tel"><span class="hint">Your reminders arrive here.</span></div>
+      <div class="field"><label for="email">Email <span class="opt">optional</span></label><input id="email" type="email" maxlength="254" autocomplete="email"><span class="hint">We'll email your payment receipts.</span></div>
+      <fieldset class="field"><legend class="label">Plan</legend><div class="plans" id="plans"></div></fieldset>
+      <div class="grid-2">
+        <div class="field"><label for="start">Start date</label><input id="start" required type="date"></div>
+        <div class="field"><label for="fees">Fees (₹)</label><input id="fees" required type="number" min="1" step="1" inputmode="numeric"></div>
+      </div>
+      <div class="form-error" id="err" role="alert"></div>
+      <button class="btn btn-block" id="submit">Join now</button>
+    </form>
 
-    <label for="phone">2 · WhatsApp number</label>
-    <input id="phone" required type="tel" inputmode="numeric" placeholder="98765 43210" autocomplete="tel">
-
-    <label for="email">Email <span style="text-transform:none">(optional, for receipts)</span></label>
-    <input id="email" type="email" autocomplete="email" maxlength="254">
-
-    <label for="plan">3 · Plan</label>
-    <select id="plan"></select>
-
-    <label for="start">4 · Start date</label>
-    <input id="start" required type="date">
-
-    <label for="fees">5 · Fees (₹)</label>
-    <input id="fees" required type="number" min="1" step="1" inputmode="numeric">
-
-    <button class="full" id="submit">Join now</button>
-    <div class="err" id="err" role="alert"></div>
-  </form>
-
-  <div id="done" class="center" hidden>
-    <div class="big">✅</div>
-    <h1>Welcome, <span class="accent" id="dName"></span>!</h1>
-    <p class="mut" id="dInfo"></p>
-    <p class="mut">A welcome message is on its way to your WhatsApp. We will remind you before your plan expires.</p>
+    <div class="sheet-b" id="done" hidden>
+      <div class="done">
+        <svg class="done-ico" viewBox="0 0 52 52" aria-hidden="true"><circle class="c" cx="26" cy="26" r="24"/><path class="p" d="M15 27l8 8 14-16"/></svg>
+        <h2 id="dTitle">You're in</h2>
+        <p class="muted" id="dMsg"></p>
+      </div>
+      <div class="summary" id="dSum"></div>
+    </div>
   </div>
-</div>
+</main>
 <script>
 const slug = location.pathname.split('/').pop();
 const $ = (id) => document.getElementById(id);
-let plans = {};
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const inr = (n) => '₹' + Number(n).toLocaleString('en-IN');
 const dmy = (d) => d.split('-').reverse().join('/');
+const span = (m) => (m === 1 ? '1 month' : m % 12 === 0 ? (m / 12 === 1 ? '1 year' : m / 12 + ' years') : m + ' months');
+let plans = {};
 
 (async () => {
-  const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/public`);
-  if (!r.ok) { $('loading').textContent = 'Gym not found. Please check the QR code.'; return; }
-  const g = await r.json();
+  let g;
+  try {
+    const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/public`);
+    if (!r.ok) throw 0;
+    g = await r.json();
+  } catch {
+    $('sub').textContent = 'Membership form'; $('missing').hidden = false; return;
+  }
   plans = g.plans;
   document.title = 'Join ' + g.name;
   $('gymName').textContent = g.name;
-  $('plan').innerHTML = Object.entries(plans).map(([k, v]) => `<option value="${k}">${k} · ₹${v.fees}</option>`).join('');
-  const sync = () => { $('fees').value = plans[$('plan').value].fees; };
-  $('plan').onchange = sync; sync();
+  $('sub').textContent = 'Join in under a minute.';
+  $('plans').innerHTML = Object.entries(plans).map(([k, v], i) =>
+    `<label class="choice plan"><input type="radio" name="plan" value="${esc(k)}" ${i === 0 ? 'checked' : ''}><b>${esc(k)}</b><strong>${inr(v.fees)}</strong><span>${span(v.months)}</span></label>`).join('');
+  const sync = () => { const p = document.querySelector('input[name=plan]:checked'); if (p) $('fees').value = plans[p.value].fees; };
+  $('plans').addEventListener('change', sync); sync();
   $('start').value = g.today;
-  $('loading').hidden = true; $('form').hidden = false;
+  $('form').hidden = false;
 })();
 
 $('form').onsubmit = async (e) => {
   e.preventDefault();
-  $('err').textContent = ''; $('submit').disabled = true;
+  $('err').textContent = '';
+  const btn = $('submit');
+  btn.classList.add('is-loading'); btn.disabled = true;
   try {
+    const plan = document.querySelector('input[name=plan]:checked')?.value;
     const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/join`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: $('name').value, phone: $('phone').value, email: $('email').value, plan: $('plan').value, startDate: $('start').value, fees: Number($('fees').value) }),
+      body: JSON.stringify({ name: $('name').value, phone: $('phone').value, email: $('email').value, plan, startDate: $('start').value, fees: Number($('fees').value) }),
     });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Something went wrong');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Something went wrong. Try again.');
     $('form').hidden = true; $('done').hidden = false;
-    $('dName').textContent = d.name.split(' ')[0];
-    $('dInfo').textContent = `${d.plan} plan · ${dmy(d.start)} to ${dmy(d.expiry)}`;
-  } catch (x) { $('err').textContent = x.message; }
-  $('submit').disabled = false;
+    $('dTitle').textContent = `You're in, ${d.name.split(' ')[0]}`;
+    $('dMsg').textContent = $('email').value.trim()
+      ? 'A welcome message is on its way to your WhatsApp and email.'
+      : 'A welcome message is on its way to your WhatsApp.';
+    $('dSum').innerHTML = [['Plan', d.plan], ['Starts', dmy(d.start)], ['Valid until', dmy(d.expiry)]].map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (x) {
+    $('err').textContent = x.message.includes('fetch') ? 'Cannot reach the server. Check your connection.' : x.message;
+  }
+  btn.classList.remove('is-loading'); btn.disabled = false;
 };
 </script>
 </body></html>

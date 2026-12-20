@@ -122,7 +122,7 @@ const U = require('../src/util');
   assert.strictEqual(r.json.stats.remindersToday, waRem); ok('reminder count counts WhatsApp only (email not double counted)');
 
   // pages
-  for (const p of ['/', '/join/iron-pulse', '/dashboard/iron-pulse', '/pay/abc', '/static/style.css']) assert.strictEqual((await fetch(base + p)).status, 200);
+  for (const p of ['/', '/join/iron-pulse', '/dashboard/iron-pulse', '/pay/abc', '/static/style.css', '/static/icons.svg']) assert.strictEqual((await fetch(base + p)).status, 200);
   ok('pages served');
 
   console.log('\nAll checks passed.');

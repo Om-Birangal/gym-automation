@@ -1,26 +1,82 @@
 <!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gym Automation System</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2450F0">
+<title>Gym Automation</title>
+<meta name="description" content="Fee reminders, renewals and payments for gyms, handled on WhatsApp.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%232450F0' stroke-width='4.5'/%3E%3Ccircle cx='16' cy='16' r='2.3' fill='%232450F0'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/static/style.css">
-</head><body>
-<div class="wrap narrow">
-  <span class="pill">GYM AUTOMATION</span>
-  <h1>Fees, reminders and accounts — <span class="accent">fully automatic</span></h1>
-  <p class="mut">Members join by scanning a QR code, WhatsApp reminders go out with a payment link, and the owner sees the full picture on a PIN-protected dashboard.</p>
+</head>
+<body class="landing">
+<header class="site-head">
+  <a class="brand" href="/"><span class="mark"><svg class="i" aria-hidden="true"><use href="/static/icons.svg#mark"/></svg></span><b>Gym Automation</b></a>
+</header>
 
-  <div class="card">
-    <label for="slug">Gym slug</label>
-    <input id="slug" placeholder="e.g. iron-pulse" autocapitalize="off">
-    <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
-      <button id="dash" style="flex:1">Owner dashboard</button>
-      <button id="join" class="sec" style="flex:1">Member join form</button>
+<main>
+  <section class="hero">
+    <div>
+      <h1>Renewals that run themselves</h1>
+      <p class="lead">Members join from a QR code. Reminders go out on WhatsApp with a payment link, and plans renew the moment a payment lands.</p>
+
+      <form class="card pad open-card" id="open">
+        <div class="field">
+          <label for="slug">Gym ID</label>
+          <input id="slug" placeholder="iron-pulse" autocapitalize="off" autocomplete="off" spellcheck="false" required>
+          <span class="hint">The last part of your join link, like /join/iron-pulse.</span>
+        </div>
+        <div class="btns">
+          <button class="btn" data-go="/dashboard/">Open dashboard</button>
+          <button class="btn btn-ghost" data-go="/join/">Open join form</button>
+        </div>
+        <p class="hint" id="demo" hidden>A demo gym is set up here. <button type="button" class="link" id="useDemo">Use iron-pulse</button> and sign in with PIN 1234.</p>
+      </form>
     </div>
-  </div>
-</div>
+
+    <div class="phones" role="img" aria-label="Example conversations: a member gets a renewal reminder with a payment link, and the owner texts 'paid Amit' to record a cash payment.">
+      <div class="phone a" aria-hidden="true">
+        <div class="phone-top"><span class="avatar">IP</span><div><b>Iron Pulse Fitness</b><small>To Rahul</small></div></div>
+        <div class="thread">
+          <div class="bub in" style="--d:.4s">Hi Rahul, your plan expires on <span data-exp>23/12/2026</span>. Please renew.
+            <div class="paycard"><svg class="i"><use href="/static/icons.svg#i-card"/></svg>Pay ₹1,500</div>
+          </div>
+        </div>
+      </div>
+      <div class="phone b" aria-hidden="true">
+        <div class="phone-top"><span class="avatar o">OW</span><div><b>Owner</b><small>Texting the gym number</small></div></div>
+        <div class="thread">
+          <div class="bub out" style="--d:1.5s">paid Amit</div>
+          <div class="bub in" style="--d:2.3s">Amit: cash payment of Rs 1500 recorded. Plan renewed till <span data-next>23/01/2027</span>.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="facts" aria-label="What it does">
+    <div class="card fact"><span class="ico"><svg class="i"><use href="/static/icons.svg#i-qr"/></svg></span><h3>Join by QR code</h3><p>Members fill in five details and get a welcome message straight away.</p></div>
+    <div class="card fact"><span class="ico"><svg class="i"><use href="/static/icons.svg#i-bell"/></svg></span><h3>Reminders on WhatsApp</h3><p>Three days before, on the day and three days after expiry, each with a payment link.</p></div>
+    <div class="card fact"><span class="ico"><svg class="i"><use href="/static/icons.svg#i-chat"/></svg></span><h3>Cash by text message</h3><p>Text “paid Rahul” to record a cash payment and renew the plan.</p></div>
+  </section>
+</main>
+
 <script>
-const go = (p) => { const s = document.getElementById('slug').value.trim().toLowerCase(); if (s) location.href = p + encodeURIComponent(s); };
-document.getElementById('dash').onclick = () => go('/dashboard/');
-document.getElementById('join').onclick = () => go('/join/');
+const $ = (id) => document.getElementById(id);
+let target = '/dashboard/';
+document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => { target = b.dataset.go; }));
+$('open').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const s = $('slug').value.trim().toLowerCase();
+  if (s) location.href = target + encodeURIComponent(s);
+});
+// Dates in the chat example are relative to today
+const d = new Date(); d.setDate(d.getDate() + 3);
+const n = new Date(d); n.setMonth(n.getMonth() + 1);
+const f = (x) => x.toLocaleDateString('en-GB');
+document.querySelector('[data-exp]').textContent = f(d);
+document.querySelector('[data-next]').textContent = f(n);
+// Offer the demo gym only when it exists
+fetch('/api/gyms/iron-pulse/public').then((r) => { if (r.ok) $('demo').hidden = false; }).catch(() => {});
+$('useDemo').onclick = () => { $('slug').value = 'iron-pulse'; $('slug').focus(); };
 </script>
 </body></html>
