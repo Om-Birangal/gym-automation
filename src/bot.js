@@ -2,6 +2,7 @@
 const db = require('./db');
 const U = require('./util');
 const core = require('./core');
+const notify = require('./notify');
 
 const HELP = [
   'Commands:',
@@ -49,7 +50,9 @@ function handleOwnerMessage(gym, text) {
       return `Multiple members found:\n${list}\nPlease resend: paid ${term} <last 4 digits>`;
     }
     const member = matches[0];
-    const { member: updated } = core.renewMember(member.id, { amount: member.fees, method: 'cash' });
+    const r = core.renewMember(member.id, { amount: member.fees, method: 'cash' });
+    const updated = r.member;
+    notify.sendReceipt(gym, updated, r).catch(() => {});
     return `✅ ${updated.name}: cash payment of Rs ${updated.fees} recorded.\nPlan renewed till ${U.dmy(updated.expiry_date)}.`;
   }
 

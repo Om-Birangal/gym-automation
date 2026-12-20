@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS messages (      -- outbox log of every WhatsApp messa
 );
 `);
 
+// Lightweight migrations for databases created before a column existed
+const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+if (!cols('members').includes('email')) db.exec('ALTER TABLE members ADD COLUMN email TEXT');
+if (!cols('messages').includes('channel')) db.exec("ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'whatsapp'");
+
 // Run fn inside a transaction.
 db.tx = (fn) => {
   db.exec('BEGIN IMMEDIATE');

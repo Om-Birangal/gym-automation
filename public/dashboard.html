@@ -51,6 +51,7 @@
       <form class="card" id="addForm" autocomplete="off">
         <label>Name</label><input id="aName" required>
         <label>WhatsApp number</label><input id="aPhone" required type="tel">
+        <label>Email (optional)</label><input id="aEmail" type="email">
         <label>Plan</label><select id="aPlan"></select>
         <label>Start date</label><input id="aStart" type="date" required>
         <label>Fees (₹)</label><input id="aFees" type="number" min="1" required>
@@ -60,7 +61,7 @@
 
       <h2>Import existing members</h2>
       <div class="card">
-        <p class="mut" style="margin-top:0">One member per line: <code>name, phone, plan, start-date (YYYY-MM-DD), fees</code>. The plan name must match one in the list above. No welcome message is sent.</p>
+        <p class="mut" style="margin-top:0">One member per line: <code>name, phone, plan, start-date (YYYY-MM-DD), fees, email (optional)</code>. The plan name must match one in the list above. No welcome message is sent.</p>
         <textarea id="csv" rows="6" placeholder="Rahul Sharma, 9876543210, Monthly, 2026-12-01, 1500"></textarea>
         <button class="full" id="importBtn">Import</button><div class="err" id="impMsg"></div>
       </div>
@@ -79,7 +80,7 @@
         <div id="sOneWrap" hidden><label for="sMember">Member</label><select id="sMember"></select></div>
         <label for="sText">Message</label>
         <textarea id="sText" rows="5" maxlength="500" placeholder="e.g. The gym will be closed on Monday for the holiday."></textarea>
-        <div class="mut" style="font-size:13px;margin-top:6px"><span id="sCount">0</span>/500 · Each person receives: “Hi &lt;first name&gt;, your message — gym name”</div>
+        <div class="mut" style="font-size:13px;margin-top:6px"><span id="sCount">0</span>/500 · Each person receives: “Hi &lt;first name&gt;, your message — gym name” (also by email if they have one)</div>
         <button class="full" id="sBtn">Send message</button><div class="err" id="sMsg" role="alert"></div>
       </form>
       <p class="mut" style="font-size:13px">With live WhatsApp, these go through the approved <code>gym_announcement</code> template.</p>
@@ -157,7 +158,7 @@ async function load() {
   $('login').hidden = true; $('app').hidden = false;
   $('gymName').textContent = data.gym.name;
   document.title = data.gym.name + ' · Dashboard';
-  $('modes').textContent = `WhatsApp: ${data.whatsappLive ? 'live' : 'dev'} · Payments: ${data.paymentsLive ? 'Razorpay' : 'demo'}`;
+  $('modes').textContent = `WhatsApp: ${data.whatsappLive ? 'live' : 'dev'} · Payments: ${data.paymentsLive ? 'Razorpay' : 'demo'} · Email: ${data.emailLive ? 'live' : 'dev'}`;
   renderStats(); renderDue(); renderMembers(); renderPlans(); fillMemberSelect();
   $('qrImg').src = `/api/gyms/${encodeURIComponent(slug)}/qr.svg`;
   $('joinUrl').textContent = data.joinUrl;
@@ -192,7 +193,7 @@ function renderMembers() {
   const rows = data.members.filter((m) => !q || m.name.toLowerCase().includes(q) || m.phone.includes(q.replace(/\D/g, '') || '\u0000'));
   $('mBody').innerHTML = rows.map((m) => {
     const st = !m.active ? '<span class="badge b-off">Inactive</span>' : m.days_overdue >= 0 ? '<span class="badge b-due">Due</span>' : '<span class="badge b-ok">Active</span>';
-    return `<tr><td>${esc(m.name)}</td><td>${phoneShow(esc(m.phone))}</td><td>${esc(m.plan)}</td><td>${inr(m.fees)}</td><td>${dmy(m.expiry_date)}</td><td>${st}</td>
+    return `<tr><td>${esc(m.name)}${m.email ? `<div class="sub">${esc(m.email)}</div>` : ''}</td><td>${phoneShow(esc(m.phone))}</td><td>${esc(m.plan)}</td><td>${inr(m.fees)}</td><td>${dmy(m.expiry_date)}</td><td>${st}</td>
       <td><button class="sm sec" data-act="cash" data-id="${m.id}">Cash</button> <button class="sm sec" data-act="toggle" data-id="${m.id}" data-active="${m.active ? 1 : 0}">${m.active ? 'Deactivate' : 'Activate'}</button> <button class="sm sec" data-act="msg" data-id="${m.id}">Message</button> <button class="sm sec" data-act="delete" data-id="${m.id}">Delete</button></td></tr>`;
   }).join('') || '<tr><td colspan="7" class="mut">No members found</td></tr>';
 }
@@ -241,17 +242,17 @@ $('runRem').onclick = async () => {
 $('addForm').onsubmit = async (e) => {
   e.preventDefault(); $('addMsg').className = 'err'; $('addMsg').textContent = '';
   try {
-    await post('/api/members', { name: $('aName').value, phone: $('aPhone').value, plan: $('aPlan').value, startDate: $('aStart').value, fees: Number($('aFees').value), sendWelcome: $('aWelcome').checked });
+    await post('/api/members', { name: $('aName').value, phone: $('aPhone').value, email: $('aEmail').value, plan: $('aPlan').value, startDate: $('aStart').value, fees: Number($('aFees').value), sendWelcome: $('aWelcome').checked });
     $('addMsg').className = 'ok'; $('addMsg').textContent = 'Member added ✓';
-    $('aName').value = ''; $('aPhone').value = ''; await load();
+    $('aName').value = ''; $('aPhone').value = ''; $('aEmail').value = ''; await load();
   } catch (err) { $('addMsg').textContent = err.message; }
 };
 
 $('importBtn').onclick = async () => {
   $('impMsg').className = 'err'; $('impMsg').textContent = '';
   const rows = $('csv').value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-    const [name, phone, plan, startDate, fees] = l.split(',').map((x) => x.trim());
-    return { name, phone, plan, startDate, fees: fees ? Number(fees) : undefined };
+    const [name, phone, plan, startDate, fees, email] = l.split(',').map((x) => x.trim());
+    return { name, phone, plan, startDate, fees: fees ? Number(fees) : undefined, email };
   });
   if (!rows.length) { $('impMsg').textContent = 'Paste some rows first'; return; }
   try {
@@ -273,7 +274,7 @@ async function loadMessages() {
   try {
     const rows = await api('/api/messages');
     $('msgList').innerHTML = rows.map((m) => `<div class="row" style="align-items:flex-start"><div class="grow">
-      <div class="nm">${esc(m.member || '+' + m.to_phone)} <span class="badge ${m.status === 'failed' ? 'b-due' : 'b-ok'}">${esc(m.kind)} · ${esc(m.status)}</span></div>
+      <div class="nm">${m.channel === 'email' ? '✉️ ' : ''}${esc(m.member || (m.channel === 'email' ? m.to_phone : '+' + m.to_phone))} <span class="badge ${m.status === 'failed' ? 'b-due' : 'b-ok'}">${esc(m.kind)} · ${esc(m.status)}</span></div>
       <div class="msg">${esc(m.body)}</div>${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}</div></div>`).join('') || '<div class="mut">No messages sent yet.</div>';
   } catch {}
 }

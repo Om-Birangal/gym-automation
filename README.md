@@ -52,6 +52,17 @@ Copy `.env.example` and set:
 3. **Razorpay** (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`). Add a webhook to `https://<BASE_URL>/webhooks/razorpay` for the `payment_link.paid` event. Once keys are set, the demo checkout is disabled.
 4. Run behind HTTPS (Caddy / nginx / a PaaS) and keep `data/gym.db` on a persistent disk; back it up.
 
+## Email (receipts and member notifications)
+
+Members can give an optional email when joining (or the owner adds one). When a member has an email, the welcome message, reminders and announcements are also emailed, and every payment (online or cash) sends an email receipt. Without an email provider configured, emails are only logged in the Messages tab (marked ✉️).
+
+Set `EMAIL_PROVIDER` and `EMAIL_FROM`, plus the provider's key:
+- `brevo`: `BREVO_API_KEY`. `EMAIL_FROM` must be a sender you verified in Brevo (a single verified address is enough, no domain needed).
+- `resend`: `RESEND_API_KEY`. Without a verified domain, Resend only delivers to your own account email.
+- `smtp`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` (e.g. Gmail with an app password).
+
+Render's free tier blocks outbound SMTP ports (25, 465, 587), so use `brevo` or `resend` there; they send over HTTPS.
+
 ## Behaviour notes
 
 - Expiry = start date + plan months. Renewal extends from the current expiry if still valid, otherwise from today.

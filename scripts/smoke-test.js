@@ -106,6 +106,21 @@ const U = require('../src/util');
   assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM messages WHERE member_id=?').get(nehaId).n, 0);
   assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM payments WHERE member_id=?').get(nehaId).n, 0); ok('delete removes member and their records');
 
+  // email: members with an email get welcome + announcements + receipts
+  assert.strictEqual((await call('/api/members', { method: 'POST', headers: H, body: { name: 'Bad Email', phone: '9000000077', plan: 'Monthly', email: 'nope' } })).status, 400); ok('invalid email rejected');
+  r = await call('/api/members', { method: 'POST', headers: H, body: { name: 'Ravi Kumar', phone: '9000000088', email: 'Ravi@Example.com', plan: 'Monthly', startDate: U.addMonths(t, -1), fees: 1500, sendWelcome: true } });
+  assert.strictEqual(r.status, 201); assert.strictEqual(r.json.email, 'ravi@example.com'); const raviId = r.json.id;
+  const emails = (kind) => db.prepare("SELECT * FROM messages WHERE channel='email' AND kind=?").all(kind);
+  assert.strictEqual(emails('welcome').length, 1); assert.strictEqual(emails('welcome')[0].to_phone, 'ravi@example.com'); ok('welcome emailed (email lowercased)');
+  await send({ audience: 'all', text: 'Gym open 6am tomorrow.' });
+  assert.strictEqual(emails('announcement').length, 1); ok('announcement emailed only to members with email');
+  r = await call(`/api/members/${raviId}/cash`, { method: 'POST', headers: H }); assert.strictEqual(r.status, 200);
+  await new Promise((x) => setTimeout(x, 50));
+  const rc = emails('receipt'); assert.strictEqual(rc.length, 1);
+  assert.ok(rc[0].body.includes('cash payment') && rc[0].body.includes('Amount: ₹1,500') && rc[0].body.includes(U.dmy(U.addMonths(U.today(), 1)))); ok('receipt emailed after cash payment');
+  r = await call('/api/dashboard', { headers: H }); const waRem = db.prepare("SELECT COUNT(*) n FROM messages WHERE channel='whatsapp' AND kind IN ('before3','today','after3')").get().n;
+  assert.strictEqual(r.json.stats.remindersToday, waRem); ok('reminder count counts WhatsApp only (email not double counted)');
+
   // pages
   for (const p of ['/', '/join/iron-pulse', '/dashboard/iron-pulse', '/pay/abc', '/static/style.css']) assert.strictEqual((await fetch(base + p)).status, 200);
   ok('pages served');

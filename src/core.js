@@ -2,7 +2,7 @@
 const crypto = require('crypto');
 const db = require('./db');
 const U = require('./util');
-const { sendToMember } = require('./whatsapp');
+const { notifyMember } = require('./notify');
 const { getOrCreateLink } = require('./payments');
 
 const DEFAULT_PLANS = {
@@ -52,8 +52,14 @@ function httpError(status, message) {
 }
 
 // ---------- members ----------
-function addMember(gym, { name, phone, plan, startDate, fees }) {
+function addMember(gym, { name, phone, plan, startDate, fees, email }) {
   name = String(name || '').trim();
+  email = String(email ?? '').trim().toLowerCase();
+  if (email) {
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, 'Please enter a valid email address');
+  } else {
+    email = null;
+  }
   const p = U.normPhone(phone);
   const plans = plansOf(gym);
   if (name.length < 2 || name.length > 80) throw httpError(400, 'Please enter a valid name');
@@ -69,9 +75,9 @@ function addMember(gym, { name, phone, plan, startDate, fees }) {
   try {
     const id = db
       .prepare(
-        'INSERT INTO members (gym_id, name, phone, plan, months, fees, start_date, expiry_date, joined_day) VALUES (?,?,?,?,?,?,?,?,?)'
+        'INSERT INTO members (gym_id, name, phone, plan, months, fees, start_date, expiry_date, joined_day, email) VALUES (?,?,?,?,?,?,?,?,?,?)'
       )
-      .run(gym.id, name, p, plan, months, fees, startDate, expiry, U.today()).lastInsertRowid;
+      .run(gym.id, name, p, plan, months, fees, startDate, expiry, U.today(), email).lastInsertRowid;
     return db.prepare('SELECT * FROM members WHERE id=?').get(id);
   } catch (e) {
     if (/UNIQUE/.test(e.message)) throw httpError(409, 'This number is already registered');
@@ -82,7 +88,7 @@ function addMember(gym, { name, phone, plan, startDate, fees }) {
 // Join form: add + welcome WhatsApp
 async function joinMember(gym, data) {
   const m = addMember(gym, data);
-  await sendToMember(gym, m, 'welcome');
+  await notifyMember(gym, m, 'welcome');
   return m;
 }
 
@@ -132,7 +138,14 @@ function renewMember(memberId, { amount, method, paymentToken, providerRef }) {
     // any other open links for the old cycle are now stale
     db.prepare("DELETE FROM payments WHERE member_id=? AND status='pending' AND method='online'").run(m.id);
 
-    return { member: db.prepare('SELECT * FROM members WHERE id=?').get(m.id), alreadyPaid: false };
+    const last = db.prepare("SELECT id, amount, method FROM payments WHERE member_id=? AND status='paid' ORDER BY id DESC LIMIT 1").get(m.id);
+    return {
+      member: db.prepare('SELECT * FROM members WHERE id=?').get(m.id),
+      amount: last.amount,
+      method: last.method,
+      paymentId: last.id,
+      alreadyPaid: false,
+    };
   });
 }
 
@@ -141,7 +154,7 @@ const REMINDER_OFFSETS = { before3: 3, today: 0, after3: -3 };
 
 async function sendReminder(gym, member, kind) {
   const pay = await getOrCreateLink(gym, member);
-  await sendToMember(gym, member, kind, pay.link_url);
+  await notifyMember(gym, member, kind, pay.link_url);
 }
 
 // Sends every reminder due today for one gym (or all). Safe to run repeatedly: dedupe table.
@@ -189,7 +202,7 @@ function stats(gymId) {
     active: one('SELECT COUNT(*) n FROM members WHERE gym_id=? AND active=1 AND expiry_date>=?', gymId, t),
     joinedToday: one('SELECT COUNT(*) n FROM members WHERE gym_id=? AND joined_day=?', gymId, t),
     joinedThisMonth: one('SELECT COUNT(*) n FROM members WHERE gym_id=? AND substr(joined_day,1,7)=?', gymId, t.slice(0, 7)),
-    remindersToday: one("SELECT COUNT(*) n FROM messages WHERE gym_id=? AND day=? AND kind IN ('before3','today','after3')", gymId, t),
+    remindersToday: one("SELECT COUNT(*) n FROM messages WHERE gym_id=? AND day=? AND channel='whatsapp' AND kind IN ('before3','today','after3')", gymId, t),
     expiringSoon: one('SELECT COUNT(*) n FROM members WHERE gym_id=? AND active=1 AND expiry_date>? AND expiry_date<=?', gymId, t, soon),
     dueCount: due.length,
     dueAmount: due.reduce((s, m) => s + m.fees, 0),
@@ -248,7 +261,7 @@ async function sendAnnouncement(gym, { text, audience, memberId }) {
   let sent = 0;
   let failed = 0;
   for (const m of members) {
-    const id = await sendToMember(gym, m, 'announcement', null, text);
+    const id = await notifyMember(gym, m, 'announcement', null, text);
     db.prepare('SELECT status FROM messages WHERE id=?').get(id).status === 'failed' ? failed++ : sent++;
   }
   return { recipients: members.length, sent, failed };

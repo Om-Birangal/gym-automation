@@ -102,4 +102,4 @@ async function sendText(gymId, to, kind, body) {
   return id;
 }
 
-module.exports = { sendToMember, sendText, configured };
+module.exports = { sendToMember, sendText, configured, renderText };

@@ -18,6 +18,9 @@
     <label for="phone">2 · WhatsApp number</label>
     <input id="phone" required type="tel" inputmode="numeric" placeholder="98765 43210" autocomplete="tel">
 
+    <label for="email">Email <span style="text-transform:none">(optional, for receipts)</span></label>
+    <input id="email" type="email" autocomplete="email" maxlength="254">
+
     <label for="plan">3 · Plan</label>
     <select id="plan"></select>
 
@@ -64,7 +67,7 @@ $('form').onsubmit = async (e) => {
   try {
     const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/join`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: $('name').value, phone: $('phone').value, plan: $('plan').value, startDate: $('start').value, fees: Number($('fees').value) }),
+      body: JSON.stringify({ name: $('name').value, phone: $('phone').value, email: $('email').value, plan: $('plan').value, startDate: $('start').value, fees: Number($('fees').value) }),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || 'Something went wrong');

@@ -3,7 +3,9 @@
   "version": "1.0.0",
   "description": "Gym fee, reminder and renewal automation system (multi-gym)",
   "main": "server.js",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
@@ -13,6 +15,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
+    "nodemailer": "^10.6.8",
     "qrcode": "^1.5.4"
   }
 }

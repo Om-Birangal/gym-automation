@@ -9,6 +9,8 @@ const core = require('./src/core');
 const bot = require('./src/bot');
 const wa = require('./src/whatsapp');
 const pay = require('./src/payments');
+const notify = require('./src/notify');
+const mail = require('./src/email');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_KEY = process.env.ADMIN_KEY;
@@ -112,6 +114,7 @@ const memberView = (m) => ({
   id: m.id,
   name: m.name,
   phone: m.phone,
+  email: m.email || '',
   plan: m.plan,
   fees: m.fees,
   start_date: m.start_date,
@@ -130,6 +133,7 @@ app.get('/api/dashboard', auth, (req, res) => {
     due: core.dueMembers(gym.id).map(memberView),
     members: members.map(memberView),
     whatsappLive: wa.configured(),
+    emailLive: mail.configured(),
     paymentsLive: pay.razorpayEnabled(),
     joinUrl: `${pay.BASE_URL}/join/${gym.slug}`,
   });
@@ -138,7 +142,7 @@ app.get('/api/dashboard', auth, (req, res) => {
 app.get('/api/messages', auth, (req, res) => {
   const rows = db
     .prepare(
-      `SELECT m.id, m.kind, m.body, m.status, m.error, m.created_at, m.to_phone, mem.name AS member
+      `SELECT m.id, m.kind, m.channel, m.body, m.status, m.error, m.created_at, m.to_phone, mem.name AS member
        FROM messages m LEFT JOIN members mem ON mem.id = m.member_id
        WHERE m.gym_id=? ORDER BY m.id DESC LIMIT 50`
     )
@@ -154,7 +158,7 @@ function ownMember(req) {
 
 app.post('/api/members', auth, wrap(async (req, res) => {
   const m = core.addMember(req.gym, req.body || {});
-  if (req.body?.sendWelcome) await wa.sendToMember(req.gym, m, 'welcome');
+  if (req.body?.sendWelcome) await notify.notifyMember(req.gym, m, 'welcome');
   res.status(201).json(memberView(m));
 }));
 
@@ -165,8 +169,9 @@ app.post('/api/members/import', auth, (req, res) => {
 
 app.post('/api/members/:id/cash', auth, (req, res) => {
   const m = ownMember(req);
-  const { member } = core.renewMember(m.id, { amount: m.fees, method: 'cash' });
-  res.json(memberView(member));
+  const r = core.renewMember(m.id, { amount: m.fees, method: 'cash' });
+  notify.sendReceipt(req.gym, r.member, r).catch(() => {});
+  res.json(memberView(r.member));
 });
 
 app.post('/api/members/:id/remind', auth, wrap(async (req, res) => {
@@ -225,6 +230,7 @@ app.post('/api/pay/:token/complete', (req, res) => {
   const p = db.prepare('SELECT * FROM payments WHERE token=?').get(req.params.token);
   if (!p) return res.status(404).json({ error: 'Invalid link' });
   const r = core.renewMember(p.member_id, { amount: p.amount, method: 'online', paymentToken: p.token });
+  if (!r.alreadyPaid) notify.sendReceipt(core.getGymById(p.gym_id), r.member, r).catch(() => {});
   res.json({ ok: true, renewedTill: r.member.expiry_date });
 });
 
@@ -234,7 +240,10 @@ app.post('/webhooks/razorpay', (req, res) => {
   if (ev?.event === 'payment_link.paid') {
     const ref = ev.payload?.payment_link?.entity?.reference_id;
     const p = ref && db.prepare('SELECT * FROM payments WHERE token=?').get(ref);
-    if (p) core.renewMember(p.member_id, { amount: p.amount, method: 'online', paymentToken: p.token, providerRef: ev.payload?.payment?.entity?.id });
+    if (p) {
+      const r = core.renewMember(p.member_id, { amount: p.amount, method: 'online', paymentToken: p.token, providerRef: ev.payload?.payment?.entity?.id });
+      if (!r.alreadyPaid) notify.sendReceipt(core.getGymById(p.gym_id), r.member, r).catch(() => {});
+    }
   }
   res.json({ ok: true });
 });
