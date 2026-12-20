@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Renew membership</title>
+<link rel="stylesheet" href="/static/style.css">
+</head><body>
+<div class="wrap narrow center">
+  <div id="loading" class="mut">Loading…</div>
+  <div id="main" hidden>
+    <span class="pill">MEMBERSHIP RENEWAL</span>
+    <h1 id="gym"></h1>
+    <p class="mut" id="who"></p>
+    <div class="card"><div class="mut">Amount</div><div class="stat"><div class="v y" id="amt"></div></div></div>
+    <button class="full" id="payBtn">Pay now</button>
+    <p class="mut" id="demo" style="font-size:13px" hidden>Demo checkout — the real payment page opens once Razorpay keys are set.</p>
+    <div class="err" id="err"></div>
+  </div>
+  <div id="done" hidden>
+    <div class="big">✅</div>
+    <h1>Payment Successful</h1>
+    <div class="card" style="margin-top:16px"><div class="mut">MEMBERSHIP</div><div class="accent" style="font-size:22px;font-weight:800" id="till"></div></div>
+  </div>
+</div>
+<script>
+const token = location.pathname.split('/').pop();
+const $ = (id) => document.getElementById(id);
+const dmy = (d) => d.split('-').reverse().join('/');
+const showDone = (till) => { $('main').hidden = true; $('done').hidden = false; $('till').textContent = 'Renewed till ' + dmy(till) + ' ✓'; };
+(async () => {
+  const r = await fetch('/api/pay/' + encodeURIComponent(token));
+  $('loading').hidden = true;
+  if (!r.ok) { $('loading').hidden = false; $('loading').textContent = 'This payment link is not valid.'; return; }
+  const d = await r.json();
+  if (d.status === 'paid') return showDone(d.renewedTill);
+  $('main').hidden = false;
+  $('gym').textContent = d.gym;
+  $('who').textContent = `Hi ${d.member}, renew your ${d.plan} plan`;
+  $('amt').textContent = '₹' + d.amount.toLocaleString('en-IN');
+  $('demo').hidden = !d.demo;
+  $('payBtn').onclick = async () => {
+    $('payBtn').disabled = true;
+    const p = await fetch(`/api/pay/${encodeURIComponent(token)}/complete`, { method: 'POST' });
+    const x = await p.json();
+    if (p.ok) showDone(x.renewedTill); else { $('err').textContent = x.error; $('payBtn').disabled = false; }
+  };
+})();
+</script>
+</body></html>

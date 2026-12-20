@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Join gym</title>
+<link rel="stylesheet" href="/static/style.css">
+</head><body>
+<div class="wrap narrow">
+  <div id="loading" class="mut">Loading…</div>
+
+  <form id="form" hidden autocomplete="off">
+    <span class="pill">NEW MEMBER</span>
+    <h1 id="gymName"></h1>
+    <p class="mut">Fill in 5 details. We handle the rest.</p>
+
+    <label for="name">1 · Name</label>
+    <input id="name" required minlength="2" maxlength="80" autocomplete="name">
+
+    <label for="phone">2 · WhatsApp number</label>
+    <input id="phone" required type="tel" inputmode="numeric" placeholder="98765 43210" autocomplete="tel">
+
+    <label for="plan">3 · Plan</label>
+    <select id="plan"></select>
+
+    <label for="start">4 · Start date</label>
+    <input id="start" required type="date">
+
+    <label for="fees">5 · Fees (₹)</label>
+    <input id="fees" required type="number" min="1" step="1" inputmode="numeric">
+
+    <button class="full" id="submit">Join now</button>
+    <div class="err" id="err" role="alert"></div>
+  </form>
+
+  <div id="done" class="center" hidden>
+    <div class="big">✅</div>
+    <h1>Welcome, <span class="accent" id="dName"></span>!</h1>
+    <p class="mut" id="dInfo"></p>
+    <p class="mut">A welcome message is on its way to your WhatsApp. We will remind you before your plan expires.</p>
+  </div>
+</div>
+<script>
+const slug = location.pathname.split('/').pop();
+const $ = (id) => document.getElementById(id);
+let plans = {};
+const dmy = (d) => d.split('-').reverse().join('/');
+
+(async () => {
+  const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/public`);
+  if (!r.ok) { $('loading').textContent = 'Gym not found. Please check the QR code.'; return; }
+  const g = await r.json();
+  plans = g.plans;
+  document.title = 'Join ' + g.name;
+  $('gymName').textContent = g.name;
+  $('plan').innerHTML = Object.entries(plans).map(([k, v]) => `<option value="${k}">${k} · ₹${v.fees}</option>`).join('');
+  const sync = () => { $('fees').value = plans[$('plan').value].fees; };
+  $('plan').onchange = sync; sync();
+  $('start').value = g.today;
+  $('loading').hidden = true; $('form').hidden = false;
+})();
+
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('err').textContent = ''; $('submit').disabled = true;
+  try {
+    const r = await fetch(`/api/gyms/${encodeURIComponent(slug)}/join`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: $('name').value, phone: $('phone').value, plan: $('plan').value, startDate: $('start').value, fees: Number($('fees').value) }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Something went wrong');
+    $('form').hidden = true; $('done').hidden = false;
+    $('dName').textContent = d.name.split(' ')[0];
+    $('dInfo').textContent = `${d.plan} plan · ${dmy(d.start)} to ${dmy(d.expiry)}`;
+  } catch (x) { $('err').textContent = x.message; }
+  $('submit').disabled = false;
+};
+</script>
+</body></html>

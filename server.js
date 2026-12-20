@@ -1,0 +1,325 @@
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const QRCode = require('qrcode');
+
+const db = require('./src/db');
+const U = require('./src/util');
+const core = require('./src/core');
+const bot = require('./src/bot');
+const wa = require('./src/whatsapp');
+const pay = require('./src/payments');
+
+const PORT = process.env.PORT || 3000;
+const ADMIN_KEY = process.env.ADMIN_KEY;
+const WA_VERIFY_TOKEN = process.env.WA_VERIFY_TOKEN;
+const WA_APP_SECRET = process.env.WA_APP_SECRET;
+
+const app = express();
+app.disable('x-powered-by');
+app.use(
+  express.json({
+    limit: '200kb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf; // needed for webhook signature checks
+    },
+  })
+);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- owner sessions (PIN login) ----------
+const sessions = new Map(); // token -> { gymId, exp }
+const SESSION_MS = 12 * 3600 * 1000;
+const failures = new Map(); // ip|slug -> { n, until }
+
+function auth(req, res, next) {
+  const token = req.get('x-session') || '';
+  const s = sessions.get(token);
+  if (!s || s.exp < Date.now()) {
+    sessions.delete(token);
+    return res.status(401).json({ error: 'Login required' });
+  }
+  req.gym = core.getGymById(s.gymId);
+  next();
+}
+
+// ---------- public: join form ----------
+app.get('/api/gyms/:slug/public', (req, res) => {
+  const gym = core.getGymBySlug(req.params.slug);
+  if (!gym) return res.status(404).json({ error: 'Gym not found' });
+  res.json({ name: gym.name, plans: core.plansOf(gym), today: U.today() });
+});
+
+const joinHits = new Map(); // simple per-IP throttle for the public form
+app.post(
+  '/api/gyms/:slug/join',
+  wrap(async (req, res) => {
+    const key = req.ip;
+    const now = Date.now();
+    const hits = (joinHits.get(key) || []).filter((t) => now - t < 10 * 60 * 1000);
+    if (hits.length >= 10) return res.status(429).json({ error: 'Too many attempts. Please try again later.' });
+    joinHits.set(key, [...hits, now]);
+
+    const gym = core.getGymBySlug(req.params.slug);
+    if (!gym) return res.status(404).json({ error: 'Gym not found' });
+    const m = await core.joinMember(gym, req.body || {});
+    res.status(201).json({ ok: true, name: m.name, plan: m.plan, start: m.start_date, expiry: m.expiry_date });
+  })
+);
+
+app.get(
+  '/api/gyms/:slug/qr.svg',
+  wrap(async (req, res) => {
+    const gym = core.getGymBySlug(req.params.slug);
+    if (!gym) return res.status(404).end();
+    const svg = await QRCode.toString(`${pay.BASE_URL}/join/${gym.slug}`, { type: 'svg', margin: 1, width: 320 });
+    res.type('image/svg+xml').send(svg);
+  })
+);
+
+// ---------- login ----------
+app.post('/api/gyms/:slug/login', (req, res) => {
+  const k = `${req.ip}|${req.params.slug}`;
+  const f = failures.get(k);
+  if (f && f.until > Date.now()) return res.status(429).json({ error: 'Too many wrong attempts. Try again in 15 minutes.' });
+
+  const gym = core.getGymBySlug(req.params.slug);
+  const ok = gym && core.checkPin(req.body?.pin ?? '', gym.pin_hash);
+  if (!ok) {
+    const n = (f?.n || 0) + 1;
+    failures.set(k, { n, until: n >= 5 ? Date.now() + 15 * 60 * 1000 : 0 });
+    return res.status(401).json({ error: 'Incorrect PIN' });
+  }
+  failures.delete(k);
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.set(token, { gymId: gym.id, exp: Date.now() + SESSION_MS });
+  res.json({ token, gym: { name: gym.name, slug: gym.slug } });
+});
+
+app.post('/api/logout', auth, (req, res) => {
+  sessions.delete(req.get('x-session'));
+  res.json({ ok: true });
+});
+
+// ---------- owner dashboard API ----------
+const memberView = (m) => ({
+  id: m.id,
+  name: m.name,
+  phone: m.phone,
+  plan: m.plan,
+  fees: m.fees,
+  start_date: m.start_date,
+  expiry_date: m.expiry_date,
+  active: !!m.active,
+  days_overdue: U.diffDays(U.today(), m.expiry_date),
+});
+
+app.get('/api/dashboard', auth, (req, res) => {
+  const gym = req.gym;
+  const members = db.prepare('SELECT * FROM members WHERE gym_id=? ORDER BY active DESC, expiry_date').all(gym.id);
+  res.json({
+    gym: { name: gym.name, slug: gym.slug, plans: core.plansOf(gym) },
+    today: U.today(),
+    stats: core.stats(gym.id),
+    due: core.dueMembers(gym.id).map(memberView),
+    members: members.map(memberView),
+    whatsappLive: wa.configured(),
+    paymentsLive: pay.razorpayEnabled(),
+    joinUrl: `${pay.BASE_URL}/join/${gym.slug}`,
+  });
+});
+
+app.get('/api/messages', auth, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.kind, m.body, m.status, m.error, m.created_at, m.to_phone, mem.name AS member
+       FROM messages m LEFT JOIN members mem ON mem.id = m.member_id
+       WHERE m.gym_id=? ORDER BY m.id DESC LIMIT 50`
+    )
+    .all(req.gym.id);
+  res.json(rows);
+});
+
+function ownMember(req) {
+  const m = db.prepare('SELECT * FROM members WHERE id=? AND gym_id=?').get(Number(req.params.id), req.gym.id);
+  if (!m) throw core.httpError(404, 'Member not found');
+  return m;
+}
+
+app.post('/api/members', auth, wrap(async (req, res) => {
+  const m = core.addMember(req.gym, req.body || {});
+  if (req.body?.sendWelcome) await wa.sendToMember(req.gym, m, 'welcome');
+  res.status(201).json(memberView(m));
+}));
+
+app.post('/api/members/import', auth, (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 1000) : [];
+  res.json(core.importMembers(req.gym, rows));
+});
+
+app.post('/api/members/:id/cash', auth, (req, res) => {
+  const m = ownMember(req);
+  const { member } = core.renewMember(m.id, { amount: m.fees, method: 'cash' });
+  res.json(memberView(member));
+});
+
+app.post('/api/members/:id/remind', auth, wrap(async (req, res) => {
+  const m = ownMember(req);
+  const diff = U.diffDays(m.expiry_date, U.today());
+  const kind = diff > 0 ? 'before3' : diff === 0 ? 'today' : 'after3';
+  await core.sendReminder(req.gym, m, kind);
+  res.json({ ok: true });
+}));
+
+app.post('/api/members/:id/active', auth, (req, res) => {
+  const m = ownMember(req);
+  db.prepare('UPDATE members SET active=? WHERE id=?').run(req.body?.active ? 1 : 0, m.id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/members/:id', auth, (req, res) => {
+  const m = ownMember(req);
+  core.deleteMember(m.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/messages/send', auth, wrap(async (req, res) => {
+  res.json(await core.sendAnnouncement(req.gym, req.body || {}));
+}));
+
+app.post('/api/reminders/run', auth, wrap(async (req, res) => {
+  res.json(await core.runReminders(req.gym.id));
+}));
+
+// Dashboard chat simulator for the owner bot (same code path as WhatsApp)
+app.post('/api/bot/simulate', auth, (req, res) => {
+  res.json({ reply: bot.handleOwnerMessage(req.gym, req.body?.text) });
+});
+
+// ---------- payment pages ----------
+app.get('/api/pay/:token', (req, res) => {
+  const p = db.prepare('SELECT * FROM payments WHERE token=?').get(req.params.token);
+  if (!p) return res.status(404).json({ error: 'Invalid link' });
+  const m = db.prepare('SELECT * FROM members WHERE id=?').get(p.member_id);
+  const gym = core.getGymById(p.gym_id);
+  res.json({
+    gym: gym.name,
+    member: m.name.split(' ')[0],
+    plan: m.plan,
+    amount: p.amount,
+    status: p.status,
+    demo: !pay.razorpayEnabled(),
+    renewedTill: p.status === 'paid' ? m.expiry_date : null,
+  });
+});
+
+// Demo checkout - only available when real Razorpay isn't configured
+app.post('/api/pay/:token/complete', (req, res) => {
+  if (pay.razorpayEnabled()) return res.status(403).json({ error: 'Demo payments disabled' });
+  const p = db.prepare('SELECT * FROM payments WHERE token=?').get(req.params.token);
+  if (!p) return res.status(404).json({ error: 'Invalid link' });
+  const r = core.renewMember(p.member_id, { amount: p.amount, method: 'online', paymentToken: p.token });
+  res.json({ ok: true, renewedTill: r.member.expiry_date });
+});
+
+app.post('/webhooks/razorpay', (req, res) => {
+  if (!pay.verifyWebhook(req.rawBody || Buffer.alloc(0), req.get('x-razorpay-signature'))) return res.status(400).end();
+  const ev = req.body;
+  if (ev?.event === 'payment_link.paid') {
+    const ref = ev.payload?.payment_link?.entity?.reference_id;
+    const p = ref && db.prepare('SELECT * FROM payments WHERE token=?').get(ref);
+    if (p) core.renewMember(p.member_id, { amount: p.amount, method: 'online', paymentToken: p.token, providerRef: ev.payload?.payment?.entity?.id });
+  }
+  res.json({ ok: true });
+});
+
+// ---------- WhatsApp webhook (owner commands) ----------
+app.get('/webhooks/whatsapp', (req, res) => {
+  if (WA_VERIFY_TOKEN && req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === WA_VERIFY_TOKEN) {
+    return res.status(200).send(req.query['hub.challenge']);
+  }
+  res.status(403).end();
+});
+
+app.post(
+  '/webhooks/whatsapp',
+  wrap(async (req, res) => {
+    if (WA_APP_SECRET) {
+      const sig = req.get('x-hub-signature-256') || '';
+      const exp = 'sha256=' + crypto.createHmac('sha256', WA_APP_SECRET).update(req.rawBody || '').digest('hex');
+      if (sig.length !== exp.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(exp))) return res.status(401).end();
+    }
+    res.sendStatus(200); // ack fast, process after
+    const msgs = (req.body?.entry || []).flatMap((e) => (e.changes || []).flatMap((c) => c.value?.messages || []));
+    for (const msg of msgs) {
+      if (msg.type !== 'text') continue;
+      const gyms = core.getGymByOwnerPhone(msg.from);
+      if (!gyms.length) continue; // only gym owners may command the bot
+      const reply = bot.handleOwnerMessage(gyms[0], msg.text?.body);
+      await wa.sendText(gyms[0].id, msg.from, 'bot', reply);
+    }
+  })
+);
+
+// ---------- admin: create gyms (for you, the seller) ----------
+app.post('/api/admin/gyms', (req, res) => {
+  const key = req.get('x-admin-key') || '';
+  if (!ADMIN_KEY || key.length !== ADMIN_KEY.length || !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_KEY))) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  const gym = core.createGym(req.body || {});
+  res.status(201).json({ slug: gym.slug, joinUrl: `${pay.BASE_URL}/join/${gym.slug}`, dashboardUrl: `${pay.BASE_URL}/dashboard/${gym.slug}` });
+});
+
+// ---------- pages ----------
+const pub = path.join(__dirname, 'public');
+app.use('/static', express.static(pub, { maxAge: '1h' }));
+app.get('/join/:slug', (_req, res) => res.sendFile(path.join(pub, 'join.html')));
+app.get('/dashboard/:slug', (_req, res) => res.sendFile(path.join(pub, 'dashboard.html')));
+app.get('/pay/:token', (_req, res) => res.sendFile(path.join(pub, 'pay.html')));
+app.get('/', (_req, res) => res.sendFile(path.join(pub, 'index.html')));
+app.get('/healthz', (_req, res) => res.json({ ok: true }));
+
+// ---------- errors ----------
+app.use((err, _req, res, _next) => {
+  const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: status >= 500 ? 'Server error' : err.message });
+});
+
+// ---------- scheduler ----------
+// Checks every 15 minutes; reminders go out once per member per day from 9 AM IST (deduped in DB).
+const REMINDER_HOUR = Number(process.env.REMINDER_HOUR || 9);
+async function tick() {
+  if (U.istHour() < REMINDER_HOUR) return;
+  try {
+    const r = await core.runReminders();
+    if (r.sent || r.failures.length) console.log(`[reminders] sent=${r.sent} failures=${r.failures.length}`);
+    r.failures.forEach((f) => console.warn('[reminders] failed:', f.member, f.error));
+  } catch (e) {
+    console.error('[reminders] error', e);
+  }
+}
+
+if (require.main === module) {
+  // DEMO_MODE=1 recreates the demo gym on every start (for hosts with an ephemeral disk, e.g. Render free tier)
+  if (process.env.DEMO_MODE === '1' && require('./src/seed').seedDemo()) console.log('Demo gym seeded: /dashboard/iron-pulse (PIN 1234)');
+  setInterval(tick, 15 * 60 * 1000).unref();
+  setTimeout(tick, 5000).unref();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [t, s] of sessions) if (s.exp < now) sessions.delete(t);
+  }, 3600 * 1000).unref();
+  app.listen(PORT, () => {
+    console.log(`Gym automation running on ${pay.BASE_URL.startsWith('http://localhost') ? `http://localhost:${PORT}` : pay.BASE_URL}`);
+    console.log(`WhatsApp: ${wa.configured() ? 'LIVE' : 'dev mode (messages only logged)'} | Payments: ${pay.razorpayEnabled() ? 'Razorpay' : 'demo checkout'}`);
+  });
+}
+
+module.exports = app;

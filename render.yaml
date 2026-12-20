@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: gym-automation
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DEMO_MODE
+        value: "1"
+      - key: ADMIN_KEY
+        generateValue: true

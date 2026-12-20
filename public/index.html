@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gym Automation System</title>
+<link rel="stylesheet" href="/static/style.css">
+</head><body>
+<div class="wrap narrow">
+  <span class="pill">GYM AUTOMATION</span>
+  <h1>Fees, reminders and accounts — <span class="accent">fully automatic</span></h1>
+  <p class="mut">Members join by scanning a QR code, WhatsApp reminders go out with a payment link, and the owner sees the full picture on a PIN-protected dashboard.</p>
+
+  <div class="card">
+    <label for="slug">Gym slug</label>
+    <input id="slug" placeholder="e.g. iron-pulse" autocapitalize="off">
+    <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
+      <button id="dash" style="flex:1">Owner dashboard</button>
+      <button id="join" class="sec" style="flex:1">Member join form</button>
+    </div>
+  </div>
+</div>
+<script>
+const go = (p) => { const s = document.getElementById('slug').value.trim().toLowerCase(); if (s) location.href = p + encodeURIComponent(s); };
+document.getElementById('dash').onclick = () => go('/dashboard/');
+document.getElementById('join').onclick = () => go('/join/');
+</script>
+</body></html>
