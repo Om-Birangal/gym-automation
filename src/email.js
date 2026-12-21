@@ -17,7 +17,10 @@ function gmailClient() {
     refresh_token: process.env.GMAIL_REFRESH_TOKEN
   });
 
-  return google.gmail({ version: 'v1', auth: oauth });
+  return google.gmail({
+    version: 'v1',
+    auth: oauth
+  });
 }
 
 function configured() {
@@ -32,9 +35,17 @@ function configured() {
     );
   }
 
-  if (PROVIDER === 'brevo') return Boolean(process.env.BREVO_API_KEY);
-  if (PROVIDER === 'resend') return Boolean(process.env.RESEND_API_KEY);
-  if (PROVIDER === 'smtp') return Boolean(process.env.SMTP_HOST);
+  if (PROVIDER === 'brevo') {
+    return Boolean(process.env.BREVO_API_KEY);
+  }
+
+  if (PROVIDER === 'resend') {
+    return Boolean(process.env.RESEND_API_KEY);
+  }
+
+  if (PROVIDER === 'smtp') {
+    return Boolean(process.env.SMTP_HOST);
+  }
 
   return false;
 }
@@ -79,26 +90,52 @@ function encodeBase64Url(value) {
     .replace(/=+$/, '');
 }
 
+function encodeMimePart(value) {
+  return Buffer.from(value || '', 'utf8')
+    .toString('base64')
+    .replace(/.{1,76}/g, '$&\r\n')
+    .trim();
+}
+
+function encodeHeader(value) {
+  return `=?UTF-8?B?${Buffer.from(value || '', 'utf8').toString('base64')}?=`;
+}
+
 async function sendWithGmail({ to, fromName, subject, text, html }) {
   const gmail = gmailClient();
 
-  const safeName = fromName.replace(/["\r\n]/g, '');
-  const safeSubject = subject.replace(/[\r\n]/g, '');
+  const safeName = String(fromName || 'Gym').replace(/["\r\n]/g, '');
+  const safeSubject = String(subject || '').replace(/[\r\n]/g, '');
 
-  const body = html || text;
+  const boundary = `boundary_${require('crypto').randomBytes(12).toString('hex')}`;
 
-  const mime = [
+  const parts = [
     `From: "${safeName}" <${FROM}>`,
     `To: ${to}`,
-    `Subject: ${safeSubject}`,
+    `Subject: ${encodeHeader(safeSubject)}`,
     'MIME-Version: 1.0',
-    html
-      ? 'Content-Type: text/html; charset=UTF-8'
-      : 'Content-Type: text/plain; charset=UTF-8',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
-    Buffer.from(body || '', 'utf8').toString('base64')
-  ].join('\r\n');
+    encodeMimePart(text),
+  ];
+
+  if (html) {
+    parts.push(
+      `--${boundary}`,
+      'Content-Type: text/html; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      encodeMimePart(html)
+    );
+  }
+
+  parts.push(`--${boundary}--`);
+
+  const mime = parts.join('\r\n');
 
   await gmail.users.messages.send({
     userId: 'me',
@@ -145,7 +182,7 @@ async function deliver({ to, fromName, subject, text, html }) {
           'content-type': 'application/json'
         },
         body: JSON.stringify({
-          from: `${fromName.replace(/["<>\r\n]/g, '')} <${FROM}>`,
+          from: `${String(fromName || 'Gym').replace(/["<>\r\n]/g, '')} <${FROM}>`,
           to: [to],
           subject,
           html,
@@ -170,6 +207,12 @@ async function deliver({ to, fromName, subject, text, html }) {
 }
 
 async function sendEmail({ gym, memberId, to, kind, subject, text, html }) {
+  const recipient = String(to || '').trim();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    throw new Error('Invalid recipient email address');
+  }
+
   const id = db
     .prepare(
       "INSERT INTO messages (gym_id, member_id, to_phone, kind, body, status, day, channel) VALUES (?,?,?,?,?,'logged',?,'email')"
@@ -177,28 +220,39 @@ async function sendEmail({ gym, memberId, to, kind, subject, text, html }) {
     .run(
       gym.id,
       memberId ?? null,
-      to,
+      recipient,
       kind,
-      `Subject: ${subject}\n\n${text}`,
+      `Subject: ${subject}\n\n${text || ''}`,
       today()
     ).lastInsertRowid;
 
   if (!configured()) return id;
 
   try {
-    await deliver({ to, fromName: gym.name, subject, text, html });
+    await deliver({
+      to: recipient,
+      fromName: gym.name,
+      subject,
+      text,
+      html
+    });
 
     db.prepare(
-      "UPDATE messages SET status='sent' WHERE id=?"
+      "UPDATE messages SET status='sent', error=NULL WHERE id=?"
     ).run(id);
 
   } catch (e) {
+    console.error('[email] delivery failed:', e);
+
     db.prepare(
       "UPDATE messages SET status='failed', error=? WHERE id=?"
-    ).run(String(e.message), id);
+    ).run(String(e.message).slice(0, 1000), id);
   }
 
   return id;
 }
 
-module.exports = { sendEmail, configured };
+module.exports = {
+  sendEmail,
+  configured
+};
