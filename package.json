@@ -1,3 +1,4 @@
+
 {
   "name": "gym-automation",
   "version": "1.0.0",
@@ -15,6 +16,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
+    "googleapis": "^144.0.0",
     "nodemailer": "^10.6.8",
     "qrcode": "^1.5.4"
   }
