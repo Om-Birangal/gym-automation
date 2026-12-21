@@ -1,204 +1,751 @@
 
-const db = require('./db');
-const { today } = require('./util');
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const QRCode = require('qrcode');
 const { google } = require('googleapis');
 
-const PROVIDER = (process.env.EMAIL_PROVIDER || '').toLowerCase();
-const FROM = process.env.EMAIL_FROM || process.env.SMTP_USER;
+const db = require('./src/db');
+const U = require('./src/util');
+const core = require('./src/core');
+const bot = require('./src/bot');
+const wa = require('./src/whatsapp');
+const pay = require('./src/payments');
+const notify = require('./src/notify');
+const mail = require('./src/email');
 
-function gmailClient() {
-  const oauth = new google.auth.OAuth2(
-    process.env.GMAIL_CLIENT_ID,
-    process.env.GMAIL_CLIENT_SECRET,
-    process.env.GMAIL_REDIRECT_URI
+const PORT = process.env.PORT || 3000;
+const ADMIN_KEY = process.env.ADMIN_KEY;
+const WA_VERIFY_TOKEN = process.env.WA_VERIFY_TOKEN;
+const WA_APP_SECRET = process.env.WA_APP_SECRET;
+
+// ---------- Gmail OAuth configuration ----------
+const GMAIL_CLIENT_ID = process.env.GMAIL_CLIENT_ID;
+const GMAIL_CLIENT_SECRET = process.env.GMAIL_CLIENT_SECRET;
+const GMAIL_REDIRECT_URI = process.env.GMAIL_REDIRECT_URI;
+const GMAIL_OAUTH_SETUP_KEY = process.env.GMAIL_OAUTH_SETUP_KEY;
+
+const gmailOAuthStates = new Map();
+
+function createGmailOAuthClient() {
+  return new google.auth.OAuth2(
+    GMAIL_CLIENT_ID,
+    GMAIL_CLIENT_SECRET,
+    GMAIL_REDIRECT_URI
+  );
+}
+
+const app = express();
+
+app.disable('x-powered-by');
+
+app.use(
+  express.json({
+    limit: '200kb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
+
+const wrap = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- owner sessions ----------
+const sessions = new Map();
+const SESSION_MS = 12 * 3600 * 1000;
+const failures = new Map();
+
+function auth(req, res, next) {
+  const token = req.get('x-session') || '';
+  const s = sessions.get(token);
+
+  if (!s || s.exp < Date.now()) {
+    sessions.delete(token);
+    return res.status(401).json({ error: 'Login required' });
+  }
+
+  req.gym = core.getGymById(s.gymId);
+  next();
+}
+
+// ---------- Gmail OAuth setup ----------
+
+function verifyGmailSetupKey(req, res, next) {
+  const supplied = req.get('x-gmail-setup-key') || '';
+
+  if (
+    !GMAIL_OAUTH_SETUP_KEY ||
+    supplied.length !== GMAIL_OAUTH_SETUP_KEY.length ||
+    !crypto.timingSafeEqual(
+      Buffer.from(supplied),
+      Buffer.from(GMAIL_OAUTH_SETUP_KEY)
+    )
+  ) {
+    return res.status(401).send('Unauthorized Gmail setup request.');
+  }
+
+  next();
+}
+
+// Start Gmail authorization.
+// Send the setup key using the x-gmail-setup-key header.
+app.get('/auth/google', verifyGmailSetupKey, (req, res) => {
+  if (!GMAIL_CLIENT_ID || !GMAIL_CLIENT_SECRET || !GMAIL_REDIRECT_URI) {
+    return res.status(500).send('Gmail OAuth environment variables are missing.');
+  }
+
+  const state = crypto.randomBytes(32).toString('hex');
+
+  for (const [key, expiry] of gmailOAuthStates) {
+    if (expiry < Date.now()) gmailOAuthStates.delete(key);
+  }
+
+  gmailOAuthStates.set(state, Date.now() + 5 * 60 * 1000);
+
+  res.cookie('gmail_oauth_state', state, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    maxAge: 5 * 60 * 1000,
+    path: '/auth/google/callback',
+  });
+
+  const oauth = createGmailOAuthClient();
+
+  const url = oauth.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    scope: ['https://www.googleapis.com/auth/gmail.send'],
+    state,
+  });
+
+  res.redirect(url);
+});
+
+// Google OAuth callback.
+app.get(
+  '/auth/google/callback',
+  wrap(async (req, res) => {
+    const state = String(req.query.state || '');
+
+    const cookie = (req.headers.cookie || '')
+      .split(';')
+      .map((v) => v.trim())
+      .find((v) => v.startsWith('gmail_oauth_state='));
+
+    const cookieState = cookie
+      ? decodeURIComponent(cookie.slice('gmail_oauth_state='.length))
+      : '';
+
+    const expiry = gmailOAuthStates.get(state);
+
+    if (
+      !state ||
+      state !== cookieState ||
+      !expiry ||
+      expiry < Date.now()
+    ) {
+      return res.status(403).send('Invalid or expired OAuth state.');
+    }
+
+    gmailOAuthStates.delete(state);
+    res.clearCookie('gmail_oauth_state', {
+      path: '/auth/google/callback',
+    });
+
+    if (req.query.error) {
+      return res.status(400).send('Google authorization was denied.');
+    }
+
+    if (!req.query.code) {
+      return res.status(400).send('Authorization code is missing.');
+    }
+
+    const oauth = createGmailOAuthClient();
+
+    const { tokens } = await oauth.getToken(String(req.query.code));
+
+    if (!tokens.refresh_token) {
+      return res.status(400).send(
+        'No refresh token received. Revoke previous app access and authorize again.'
+      );
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    const safeToken = String(tokens.refresh_token).replace(
+      /[&<>"']/g,
+      ''
+    );
+
+    res.type('html').send(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Gmail Authorization</title>
+      </head>
+      <body>
+        <h2>Gmail authorization successful!</h2>
+        <p>Copy your refresh token and add it to Render.</p>
+        <textarea readonly rows="8" cols="80">${safeToken}</textarea>
+        <p>Environment variable: GMAIL_REFRESH_TOKEN</p>
+        <p>Keep this token private. Never upload it to GitHub.</p>
+      </body>
+      </html>
+    `);
+  })
+);
+
+// ---------- public: join form ----------
+app.get('/api/gyms/:slug/public', (req, res) => {
+  const gym = core.getGymBySlug(req.params.slug);
+
+  if (!gym) {
+    return res.status(404).json({ error: 'Gym not found' });
+  }
+
+  res.json({
+    name: gym.name,
+    plans: core.plansOf(gym),
+    today: U.today(),
+  });
+});
+
+const joinHits = new Map();
+
+app.post(
+  '/api/gyms/:slug/join',
+  wrap(async (req, res) => {
+    const key = req.ip;
+    const now = Date.now();
+
+    const hits = (joinHits.get(key) || []).filter(
+      (t) => now - t < 10 * 60 * 1000
+    );
+
+    if (hits.length >= 10) {
+      return res.status(429).json({
+        error: 'Too many attempts. Please try again later.',
+      });
+    }
+
+    joinHits.set(key, [...hits, now]);
+
+    const gym = core.getGymBySlug(req.params.slug);
+
+    if (!gym) {
+      return res.status(404).json({ error: 'Gym not found' });
+    }
+
+    const m = await core.joinMember(gym, req.body || {});
+
+    res.status(201).json({
+      ok: true,
+      name: m.name,
+      plan: m.plan,
+      start: m.start_date,
+      expiry: m.expiry_date,
+    });
+  })
+);
+
+app.get(
+  '/api/gyms/:slug/qr.svg',
+  wrap(async (req, res) => {
+    const gym = core.getGymBySlug(req.params.slug);
+
+    if (!gym) return res.status(404).end();
+
+    const svg = await QRCode.toString(
+      `${pay.BASE_URL}/join/${gym.slug}`,
+      { type: 'svg', margin: 1, width: 320 }
+    );
+
+    res.type('image/svg+xml').send(svg);
+  })
+);
+
+// ---------- login ----------
+app.post('/api/gyms/:slug/login', (req, res) => {
+  const k = `${req.ip}|${req.params.slug}`;
+  const f = failures.get(k);
+
+  if (f && f.until > Date.now()) {
+    return res.status(429).json({
+      error: 'Too many wrong attempts. Try again in 15 minutes.',
+    });
+  }
+
+  const gym = core.getGymBySlug(req.params.slug);
+  const ok = gym && core.checkPin(req.body?.pin ?? '', gym.pin_hash);
+
+  if (!ok) {
+    const n = (f?.n || 0) + 1;
+
+    failures.set(k, {
+      n,
+      until: n >= 5 ? Date.now() + 15 * 60 * 1000 : 0,
+    });
+
+    return res.status(401).json({ error: 'Incorrect PIN' });
+  }
+
+  failures.delete(k);
+
+  const token = crypto.randomBytes(24).toString('hex');
+
+  sessions.set(token, {
+    gymId: gym.id,
+    exp: Date.now() + SESSION_MS,
+  });
+
+  res.json({
+    token,
+    gym: { name: gym.name, slug: gym.slug },
+  });
+});
+
+app.post('/api/logout', auth, (req, res) => {
+  sessions.delete(req.get('x-session'));
+  res.json({ ok: true });
+});
+
+// ---------- owner dashboard API ----------
+const memberView = (m) => ({
+  id: m.id,
+  name: m.name,
+  phone: m.phone,
+  email: m.email || '',
+  plan: m.plan,
+  fees: m.fees,
+  start_date: m.start_date,
+  expiry_date: m.expiry_date,
+  active: !!m.active,
+  days_overdue: U.diffDays(U.today(), m.expiry_date),
+});
+
+app.get('/api/dashboard', auth, (req, res) => {
+  const gym = req.gym;
+
+  const members = db
+    .prepare(
+      'SELECT * FROM members WHERE gym_id=? ORDER BY active DESC, expiry_date'
+    )
+    .all(gym.id);
+
+  res.json({
+    gym: {
+      name: gym.name,
+      slug: gym.slug,
+      plans: core.plansOf(gym),
+    },
+    today: U.today(),
+    stats: core.stats(gym.id),
+    due: core.dueMembers(gym.id).map(memberView),
+    members: members.map(memberView),
+    whatsappLive: wa.configured(),
+    emailLive: mail.configured(),
+    paymentsLive: pay.razorpayEnabled(),
+    joinUrl: `${pay.BASE_URL}/join/${gym.slug}`,
+  });
+});
+
+app.get('/api/messages', auth, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.kind, m.channel, m.body, m.status, m.error,
+       m.created_at, m.to_phone, mem.name AS member
+       FROM messages m
+       LEFT JOIN members mem ON mem.id = m.member_id
+       WHERE m.gym_id=? ORDER BY m.id DESC LIMIT 50`
+    )
+    .all(req.gym.id);
+
+  res.json(rows);
+});
+
+function ownMember(req) {
+  const m = db
+    .prepare('SELECT * FROM members WHERE id=? AND gym_id=?')
+    .get(Number(req.params.id), req.gym.id);
+
+  if (!m) throw core.httpError(404, 'Member not found');
+
+  return m;
+}
+
+app.post(
+  '/api/members',
+  auth,
+  wrap(async (req, res) => {
+    const m = core.addMember(req.gym, req.body || {});
+
+    if (req.body?.sendWelcome) {
+      await notify.notifyMember(req.gym, m, 'welcome');
+    }
+
+    res.status(201).json(memberView(m));
+  })
+);
+
+app.post('/api/members/import', auth, (req, res) => {
+  const rows = Array.isArray(req.body?.rows)
+    ? req.body.rows.slice(0, 1000)
+    : [];
+
+  res.json(core.importMembers(req.gym, rows));
+});
+
+app.post('/api/members/:id/cash', auth, (req, res) => {
+  const m = ownMember(req);
+
+  const r = core.renewMember(m.id, {
+    amount: m.fees,
+    method: 'cash',
+  });
+
+  notify.sendReceipt(req.gym, r.member, r).catch(() => {});
+
+  res.json(memberView(r.member));
+});
+
+app.post(
+  '/api/members/:id/remind',
+  auth,
+  wrap(async (req, res) => {
+    const m = ownMember(req);
+    const diff = U.diffDays(m.expiry_date, U.today());
+
+    const kind =
+      diff > 0 ? 'before3' : diff === 0 ? 'today' : 'after3';
+
+    await core.sendReminder(req.gym, m, kind);
+
+    res.json({ ok: true });
+  })
+);
+
+app.post('/api/members/:id/active', auth, (req, res) => {
+  const m = ownMember(req);
+
+  db.prepare('UPDATE members SET active=? WHERE id=?').run(
+    req.body?.active ? 1 : 0,
+    m.id
   );
 
-  oauth.setCredentials({
-    refresh_token: process.env.GMAIL_REFRESH_TOKEN
+  res.json({ ok: true });
+});
+
+app.delete('/api/members/:id', auth, (req, res) => {
+  const m = ownMember(req);
+
+  core.deleteMember(m.id);
+
+  res.json({ ok: true });
+});
+
+app.post(
+  '/api/messages/send',
+  auth,
+  wrap(async (req, res) => {
+    res.json(await core.sendAnnouncement(req.gym, req.body || {}));
+  })
+);
+
+app.post(
+  '/api/reminders/run',
+  auth,
+  wrap(async (req, res) => {
+    res.json(await core.runReminders(req.gym.id));
+  })
+);
+
+// Dashboard chat simulator
+app.post('/api/bot/simulate', auth, (req, res) => {
+  res.json({
+    reply: bot.handleOwnerMessage(req.gym, req.body?.text),
+  });
+});
+
+// ---------- payment pages ----------
+app.get('/api/pay/:token', (req, res) => {
+  const p = db
+    .prepare('SELECT * FROM payments WHERE token=?')
+    .get(req.params.token);
+
+  if (!p) {
+    return res.status(404).json({ error: 'Invalid link' });
+  }
+
+  const m = db
+    .prepare('SELECT * FROM members WHERE id=?')
+    .get(p.member_id);
+
+  const gym = core.getGymById(p.gym_id);
+
+  res.json({
+    gym: gym.name,
+    member: m.name.split(' ')[0],
+    plan: m.plan,
+    amount: p.amount,
+    status: p.status,
+    demo: !pay.razorpayEnabled(),
+    renewedTill: p.status === 'paid' ? m.expiry_date : null,
+  });
+});
+
+// Demo checkout
+app.post('/api/pay/:token/complete', (req, res) => {
+  if (pay.razorpayEnabled()) {
+    return res.status(403).json({ error: 'Demo payments disabled' });
+  }
+
+  const p = db
+    .prepare('SELECT * FROM payments WHERE token=?')
+    .get(req.params.token);
+
+  if (!p) {
+    return res.status(404).json({ error: 'Invalid link' });
+  }
+
+  const r = core.renewMember(p.member_id, {
+    amount: p.amount,
+    method: 'online',
+    paymentToken: p.token,
   });
 
-  return google.gmail({ version: 'v1', auth: oauth });
-}
-
-function configured() {
-  if (!FROM) return false;
-
-  if (PROVIDER === 'gmail') {
-    return Boolean(
-      process.env.GMAIL_CLIENT_ID &&
-      process.env.GMAIL_CLIENT_SECRET &&
-      process.env.GMAIL_REDIRECT_URI &&
-      process.env.GMAIL_REFRESH_TOKEN
-    );
+  if (!r.alreadyPaid) {
+    notify
+      .sendReceipt(core.getGymById(p.gym_id), r.member, r)
+      .catch(() => {});
   }
 
-  if (PROVIDER === 'brevo') return Boolean(process.env.BREVO_API_KEY);
-  if (PROVIDER === 'resend') return Boolean(process.env.RESEND_API_KEY);
-  if (PROVIDER === 'smtp') return Boolean(process.env.SMTP_HOST);
-
-  return false;
-}
-
-let smtp;
-
-function smtpTransport() {
-  if (!smtp) {
-    const port = Number(process.env.SMTP_PORT || 587);
-
-    smtp = require('nodemailer').createTransport({
-      host: process.env.SMTP_HOST,
-      port,
-      secure: process.env.SMTP_SECURE
-        ? process.env.SMTP_SECURE === '1'
-        : port === 465,
-      auth: process.env.SMTP_USER
-        ? {
-            user: process.env.SMTP_USER,
-            pass: process.env.SMTP_PASS
-          }
-        : undefined
-    });
-  }
-
-  return smtp;
-}
-
-async function check(res, name) {
-  if (!res.ok) {
-    throw new Error(
-      `${name} ${res.status}: ${(await res.text()).slice(0, 300)}`
-    );
-  }
-}
-
-function encodeBase64Url(value) {
-  return Buffer.from(value)
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-}
-
-async function sendWithGmail({ to, fromName, subject, text, html }) {
-  const gmail = gmailClient();
-
-  const safeName = fromName.replace(/["\r\n]/g, '');
-  const safeSubject = subject.replace(/[\r\n]/g, '');
-
-  const body = html || text;
-
-  const mime = [
-    `From: "${safeName}" <${FROM}>`,
-    `To: ${to}`,
-    `Subject: ${safeSubject}`,
-    'MIME-Version: 1.0',
-    html
-      ? 'Content-Type: text/html; charset=UTF-8'
-      : 'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    Buffer.from(body || '', 'utf8').toString('base64')
-  ].join('\r\n');
-
-  await gmail.users.messages.send({
-    userId: 'me',
-    requestBody: {
-      raw: encodeBase64Url(mime)
-    }
+  res.json({
+    ok: true,
+    renewedTill: r.member.expiry_date,
   });
-}
+});
 
-async function deliver({ to, fromName, subject, text, html }) {
-  const signal = AbortSignal.timeout(15000);
-
-  if (PROVIDER === 'gmail') {
-    await sendWithGmail({ to, fromName, subject, text, html });
-
-  } else if (PROVIDER === 'brevo') {
-    await check(
-      await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        signal,
-        headers: {
-          'api-key': process.env.BREVO_API_KEY,
-          'content-type': 'application/json',
-          accept: 'application/json'
-        },
-        body: JSON.stringify({
-          sender: { name: fromName, email: FROM },
-          to: [{ email: to }],
-          subject,
-          htmlContent: html,
-          textContent: text
-        })
-      }),
-      'Brevo'
-    );
-
-  } else if (PROVIDER === 'resend') {
-    await check(
-      await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        signal,
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-          'content-type': 'application/json'
-        },
-        body: JSON.stringify({
-          from: `${fromName.replace(/["<>\r\n]/g, '')} <${FROM}>`,
-          to: [to],
-          subject,
-          html,
-          text
-        })
-      }),
-      'Resend'
-    );
-
-  } else if (PROVIDER === 'smtp') {
-    await smtpTransport().sendMail({
-      from: { name: fromName, address: FROM },
-      to,
-      subject,
-      text,
-      html
-    });
-
-  } else {
-    throw new Error('Unsupported email provider');
-  }
-}
-
-async function sendEmail({ gym, memberId, to, kind, subject, text, html }) {
-  const id = db
-    .prepare(
-      "INSERT INTO messages (gym_id, member_id, to_phone, kind, body, status, day, channel) VALUES (?,?,?,?,?,'logged',?,'email')"
+app.post('/webhooks/razorpay', (req, res) => {
+  if (
+    !pay.verifyWebhook(
+      req.rawBody || Buffer.alloc(0),
+      req.get('x-razorpay-signature')
     )
-    .run(
-      gym.id,
-      memberId ?? null,
-      to,
-      kind,
-      `Subject: ${subject}\n\n${text}`,
-      today()
-    ).lastInsertRowid;
+  ) {
+    return res.status(400).end();
+  }
 
-  if (!configured()) return id;
+  const ev = req.body;
+
+  if (ev?.event === 'payment_link.paid') {
+    const ref = ev.payload?.payment_link?.entity?.reference_id;
+
+    const p =
+      ref && db.prepare('SELECT * FROM payments WHERE token=?').get(ref);
+
+    if (p) {
+      const r = core.renewMember(p.member_id, {
+        amount: p.amount,
+        method: 'online',
+        paymentToken: p.token,
+        providerRef: ev.payload?.payment?.entity?.id,
+      });
+
+      if (!r.alreadyPaid) {
+        notify
+          .sendReceipt(core.getGymById(p.gym_id), r.member, r)
+          .catch(() => {});
+      }
+    }
+  }
+
+  res.json({ ok: true });
+});
+
+// ---------- WhatsApp webhook ----------
+app.get('/webhooks/whatsapp', (req, res) => {
+  if (
+    WA_VERIFY_TOKEN &&
+    req.query['hub.mode'] === 'subscribe' &&
+    req.query['hub.verify_token'] === WA_VERIFY_TOKEN
+  ) {
+    return res.status(200).send(req.query['hub.challenge']);
+  }
+
+  res.status(403).end();
+});
+
+app.post(
+  '/webhooks/whatsapp',
+  wrap(async (req, res) => {
+    if (WA_APP_SECRET) {
+      const sig = req.get('x-hub-signature-256') || '';
+
+      const exp =
+        'sha256=' +
+        crypto
+          .createHmac('sha256', WA_APP_SECRET)
+          .update(req.rawBody || '')
+          .digest('hex');
+
+      if (
+        sig.length !== exp.length ||
+        !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(exp))
+      ) {
+        return res.status(401).end();
+      }
+    }
+
+    res.sendStatus(200);
+
+    const msgs = (req.body?.entry || []).flatMap((e) =>
+      (e.changes || []).flatMap((c) => c.value?.messages || [])
+    );
+
+    for (const msg of msgs) {
+      if (msg.type !== 'text') continue;
+
+      const gyms = core.getGymByOwnerPhone(msg.from);
+
+      if (!gyms.length) continue;
+
+      const reply = bot.handleOwnerMessage(
+        gyms[0],
+        msg.text?.body
+      );
+
+      await wa.sendText(gyms[0].id, msg.from, 'bot', reply);
+    }
+  })
+);
+
+// ---------- admin ----------
+app.post('/api/admin/gyms', (req, res) => {
+  const key = req.get('x-admin-key') || '';
+
+  if (
+    !ADMIN_KEY ||
+    key.length !== ADMIN_KEY.length ||
+    !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_KEY))
+  ) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const gym = core.createGym(req.body || {});
+
+  res.status(201).json({
+    slug: gym.slug,
+    joinUrl: `${pay.BASE_URL}/join/${gym.slug}`,
+    dashboardUrl: `${pay.BASE_URL}/dashboard/${gym.slug}`,
+  });
+});
+
+// ---------- pages ----------
+const pub = path.join(__dirname, 'public');
+
+app.use('/static', express.static(pub, { maxAge: '1h' }));
+
+app.get('/join/:slug', (_req, res) =>
+  res.sendFile(path.join(pub, 'join.html'))
+);
+
+app.get('/dashboard/:slug', (_req, res) =>
+  res.sendFile(path.join(pub, 'dashboard.html'))
+);
+
+app.get('/pay/:token', (_req, res) =>
+  res.sendFile(path.join(pub, 'pay.html'))
+);
+
+app.get('/', (_req, res) =>
+  res.sendFile(path.join(pub, 'index.html'))
+);
+
+app.get('/healthz', (_req, res) =>
+  res.json({ ok: true })
+);
+
+// ---------- errors ----------
+app.use((err, _req, res, _next) => {
+  const status =
+    err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
+
+  if (status >= 500) console.error(err);
+
+  res.status(status).json({
+    error: status >= 500 ? 'Server error' : err.message,
+  });
+});
+
+// ---------- scheduler ----------
+const REMINDER_HOUR = Number(process.env.REMINDER_HOUR || 9);
+
+async function tick() {
+  if (U.istHour() < REMINDER_HOUR) return;
 
   try {
-    await deliver({ to, fromName: gym.name, subject, text, html });
+    const r = await core.runReminders();
 
-    db.prepare(
-      "UPDATE messages SET status='sent' WHERE id=?"
-    ).run(id);
+    if (r.sent || r.failures.length) {
+      console.log(
+        `[reminders] sent=${r.sent} failures=${r.failures.length}`
+      );
+    }
 
+    r.failures.forEach((f) =>
+      console.warn('[reminders] failed:', f.member, f.error)
+    );
   } catch (e) {
-    db.prepare(
-      "UPDATE messages SET status='failed', error=? WHERE id=?"
-    ).run(String(e.message), id);
+    console.error('[reminders] error', e);
   }
-
-  return id;
 }
 
-module.exports = { sendEmail, configured };
+if (require.main === module) {
+  if (
+    process.env.DEMO_MODE === '1' &&
+    require('./src/seed').seedDemo()
+  ) {
+    console.log(
+      'Demo gym seeded: /dashboard/iron-pulse (PIN 1234)'
+    );
+  }
+
+  setInterval(tick, 15 * 60 * 1000).unref();
+  setTimeout(tick, 5000).unref();
+
+  setInterval(() => {
+    const now = Date.now();
+
+    for (const [t, s] of sessions) {
+      if (s.exp < now) sessions.delete(t);
+    }
+  }, 3600 * 1000).unref();
+
+  app.listen(PORT, () => {
+    console.log(
+      `Gym automation running on ${
+        pay.BASE_URL.startsWith('http://localhost')
+          ? `http://localhost:${PORT}`
+          : pay.BASE_URL
+      }`
+    );
+
+    console.log(
+      `WhatsApp: ${wa.configured() ? 'LIVE' : 'dev mode (messages only logged)'} | Payments: ${
+        pay.razorpayEnabled() ? 'Razorpay' : 'demo checkout'
+      }`
+    );
+  });
+}
+
+module.exports = app;
