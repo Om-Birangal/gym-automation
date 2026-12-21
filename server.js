@@ -39,6 +39,7 @@ const app = express();
 
 app.disable('x-powered-by');
 
+app.use(express.urlencoded({ extended: false, limit: '10kb' }));
 app.use(
   express.json({
     limit: '200kb',
@@ -77,30 +78,19 @@ function auth(req, res, next) {
 
 // ---------- Gmail OAuth setup ----------
 
-function verifyGmailSetupKey(req, res, next) {
-  const supplied = req.get('x-gmail-setup-key') || '';
+function isValidGmailSetupKey(supplied) {
+  const expected = GMAIL_OAUTH_SETUP_KEY || '';
+  const a = Buffer.from(String(supplied || ''), 'utf8');
+  const b = Buffer.from(expected, 'utf8');
 
-  if (
-    !GMAIL_OAUTH_SETUP_KEY ||
-    supplied.length !== GMAIL_OAUTH_SETUP_KEY.length ||
-    !crypto.timingSafeEqual(
-      Buffer.from(supplied),
-      Buffer.from(GMAIL_OAUTH_SETUP_KEY)
-    )
-  ) {
-    return res.status(401).send('Unauthorized Gmail setup request.');
-  }
-
-  next();
+  return Boolean(
+    expected &&
+    a.length === b.length &&
+    crypto.timingSafeEqual(a, b)
+  );
 }
 
-// Start Gmail authorization.
-// Send the setup key using the x-gmail-setup-key header.
-app.get('/auth/google', verifyGmailSetupKey, (req, res) => {
-  if (!GMAIL_CLIENT_ID || !GMAIL_CLIENT_SECRET || !GMAIL_REDIRECT_URI) {
-    return res.status(500).send('Gmail OAuth environment variables are missing.');
-  }
-
+function createGmailAuthorizationUrl(res) {
   const state = crypto.randomBytes(32).toString('hex');
 
   for (const [key, expiry] of gmailOAuthStates) {
@@ -117,93 +107,146 @@ app.get('/auth/google', verifyGmailSetupKey, (req, res) => {
     path: '/auth/google/callback',
   });
 
-  const oauth = createGmailOAuthClient();
-
-  const url = oauth.generateAuthUrl({
+  return createGmailOAuthClient().generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
     scope: ['https://www.googleapis.com/auth/gmail.send'],
     state,
   });
+}
 
-  res.redirect(url);
+app.get('/auth/google/setup', (_req, res) => {
+  if (!GMAIL_OAUTH_SETUP_KEY) {
+    return res.status(503).send(
+      'Gmail OAuth setup is not enabled on this server.'
+    );
+  }
+
+  if (!GMAIL_CLIENT_ID || !GMAIL_CLIENT_SECRET || !GMAIL_REDIRECT_URI) {
+    return res.status(500).send(
+      'Gmail OAuth environment variables are missing.'
+    );
+  }
+
+  res.setHeader('Cache-Control', 'no-store');
+
+  res.type('html').send(`<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Iron Pulse Gmail Setup</title>
+</head>
+<body style="font-family:Arial,sans-serif;max-width:480px;margin:50px auto;padding:20px">
+  <h2>Connect Gmail</h2>
+  <p>Enter the temporary setup key configured in Render.</p>
+  <form method="post" action="/auth/google/start">
+    <input
+      type="password"
+      name="setupKey"
+      required
+      autocomplete="off"
+      style="box-sizing:border-box;width:100%;padding:12px;margin:10px 0"
+    >
+    <button type="submit" style="padding:12px 20px">
+      Continue to Google
+    </button>
+  </form>
+</body>
+</html>`);
 });
 
-// Google OAuth callback.
-app.get(
-  '/auth/google/callback',
-  wrap(async (req, res) => {
-    const state = String(req.query.state || '');
+app.post('/auth/google/start', (req, res) => {
+  if (!isValidGmailSetupKey(req.body?.setupKey)) {
+    return res.status(401).send('Invalid Gmail setup key.');
+  }
 
-    const cookie = (req.headers.cookie || '')
-      .split(';')
-      .map((v) => v.trim())
-      .find((v) => v.startsWith('gmail_oauth_state='));
-
-    const cookieState = cookie
-      ? decodeURIComponent(cookie.slice('gmail_oauth_state='.length))
-      : '';
-
-    const expiry = gmailOAuthStates.get(state);
-
-    if (
-      !state ||
-      state !== cookieState ||
-      !expiry ||
-      expiry < Date.now()
-    ) {
-      return res.status(403).send('Invalid or expired OAuth state.');
-    }
-
-    gmailOAuthStates.delete(state);
-    res.clearCookie('gmail_oauth_state', {
-      path: '/auth/google/callback',
-    });
-
-    if (req.query.error) {
-      return res.status(400).send('Google authorization was denied.');
-    }
-
-    if (!req.query.code) {
-      return res.status(400).send('Authorization code is missing.');
-    }
-
-    const oauth = createGmailOAuthClient();
-
-    const { tokens } = await oauth.getToken(String(req.query.code));
-
-    if (!tokens.refresh_token) {
-      return res.status(400).send(
-        'No refresh token received. Revoke previous app access and authorize again.'
-      );
-    }
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-
-    const safeToken = String(tokens.refresh_token).replace(
-      /[&<>"']/g,
-      ''
+  if (!GMAIL_CLIENT_ID || !GMAIL_CLIENT_SECRET || !GMAIL_REDIRECT_URI) {
+    return res.status(500).send(
+      'Gmail OAuth environment variables are missing.'
     );
+  }
 
-    res.type('html').send(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Gmail Authorization</title>
-      </head>
-      <body>
-        <h2>Gmail authorization successful!</h2>
-        <p>Copy your refresh token and add it to Render.</p>
-        <textarea readonly rows="8" cols="80">${safeToken}</textarea>
-        <p>Environment variable: GMAIL_REFRESH_TOKEN</p>
-        <p>Keep this token private. Never upload it to GitHub.</p>
-      </body>
-      </html>
-    `);
-  })
-);
+  res.setHeader('Cache-Control', 'no-store');
+  res.redirect(createGmailAuthorizationUrl(res));
+});
+
+// Google redirects here after the account owner approves Gmail access.
+app.get('/auth/google/callback', wrap(async (req, res) => {
+  const state = String(req.query.state || '');
+
+  const cookie = (req.headers.cookie || '')
+    .split(';')
+    .map((v) => v.trim())
+    .find((v) => v.startsWith('gmail_oauth_state='));
+
+  const cookieState = cookie
+    ? decodeURIComponent(cookie.slice('gmail_oauth_state='.length))
+    : '';
+
+  const expiry = gmailOAuthStates.get(state);
+
+  if (!state || state !== cookieState || !expiry || expiry < Date.now()) {
+    return res.status(403).send(
+      'Invalid or expired OAuth state. Please restart Gmail setup.'
+    );
+  }
+
+  gmailOAuthStates.delete(state);
+
+  res.clearCookie('gmail_oauth_state', {
+    path: '/auth/google/callback',
+  });
+
+  if (req.query.error) {
+    return res.status(400).send(
+      'Google authorization was denied. You can close this page.'
+    );
+  }
+
+  if (!req.query.code) {
+    return res.status(400).send(
+      'Google authorization code is missing.'
+    );
+  }
+
+  const oauth = createGmailOAuthClient();
+  const { tokens } = await oauth.getToken(String(req.query.code));
+
+  if (!tokens.refresh_token) {
+    return res.status(400).send(
+      'Google did not return a refresh token. Remove this app from your Google Account permissions, then repeat setup.'
+    );
+  }
+
+  const safeToken = String(tokens.refresh_token)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+  res.setHeader(
+    'Cache-Control',
+    'no-store, no-cache, must-revalidate, private'
+  );
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+
+  res.type('html').send(`<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gmail Authorization Complete</title>
+</head>
+<body style="font-family:Arial,sans-serif;max-width:700px;margin:40px auto;padding:20px">
+  <h2>Gmail authorization successful</h2>
+  <p>Copy this refresh token and add it to your Render environment variables as <b>GMAIL_REFRESH_TOKEN</b>.</p>
+  <textarea readonly rows="5" style="box-sizing:border-box;width:100%;padding:10px">${safeToken}</textarea>
+  <p><b>Important:</b> Keep this token private. Never commit it to GitHub or share it in chat.</p>
+  <p>After saving it in Render, remove <b>GMAIL_OAUTH_SETUP_KEY</b> from Render and redeploy.</p>
+</body>
+</html>`);
+}));
 
 // ---------- public: join form ----------
 app.get('/api/gyms/:slug/public', (req, res) => {
