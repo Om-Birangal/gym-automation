@@ -40,11 +40,12 @@ const app = express();
 app.disable('x-powered-by');
 
 app.use(express.urlencoded({ extended: false, limit: '10kb' }));
+
 app.use(
   express.json({
     limit: '200kb',
     verify: (req, _res, buf) => {
-      req.rawBody = buf;
+      req.rawBody = Buffer.from(buf);
     },
   })
 );
@@ -616,61 +617,247 @@ app.post('/webhooks/razorpay', (req, res) => {
 });
 
 // ---------- WhatsApp webhook ----------
+
+// Meta uses this GET request to verify your webhook URL.
 app.get('/webhooks/whatsapp', (req, res) => {
+  console.log('[WhatsApp webhook] Verification request received');
+
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
   if (
     WA_VERIFY_TOKEN &&
-    req.query['hub.mode'] === 'subscribe' &&
-    req.query['hub.verify_token'] === WA_VERIFY_TOKEN
+    mode === 'subscribe' &&
+    token === WA_VERIFY_TOKEN
   ) {
-    return res.status(200).send(req.query['hub.challenge']);
+    console.log('[WhatsApp webhook] Verification successful');
+
+    return res.status(200).send(challenge);
   }
 
-  res.status(403).end();
+  console.warn('[WhatsApp webhook] Verification failed');
+
+  return res.status(403).send('Verification failed');
 });
 
-app.post(
-  '/webhooks/whatsapp',
-  wrap(async (req, res) => {
-    if (WA_APP_SECRET) {
-      const sig = req.get('x-hub-signature-256') || '';
-
-      const exp =
-        'sha256=' +
-        crypto
-          .createHmac('sha256', WA_APP_SECRET)
-          .update(req.rawBody || '')
-          .digest('hex');
-
-      if (
-        sig.length !== exp.length ||
-        !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(exp))
-      ) {
-        return res.status(401).end();
-      }
-    }
-
-    res.sendStatus(200);
-
-    const msgs = (req.body?.entry || []).flatMap((e) =>
-      (e.changes || []).flatMap((c) => c.value?.messages || [])
+// Validate the Meta webhook signature.
+function verifyWhatsAppSignature(req) {
+  if (!WA_APP_SECRET) {
+    console.warn(
+      '[WhatsApp webhook] WA_APP_SECRET is not configured'
     );
 
-    for (const msg of msgs) {
-      if (msg.type !== 'text') continue;
+    return false;
+  }
 
-      const gyms = core.getGymByOwnerPhone(msg.from);
+  const signature = req.get('x-hub-signature-256') || '';
 
-      if (!gyms.length) continue;
+  if (!signature.startsWith('sha256=')) {
+    return false;
+  }
 
-      const reply = bot.handleOwnerMessage(
-        gyms[0],
-        msg.text?.body
-      );
+  if (!Buffer.isBuffer(req.rawBody)) {
+    console.error(
+      '[WhatsApp webhook] Raw request body is unavailable'
+    );
 
-      await wa.sendText(gyms[0].id, msg.from, 'bot', reply);
+    return false;
+  }
+
+  const expected =
+    'sha256=' +
+    crypto
+      .createHmac('sha256', WA_APP_SECRET)
+      .update(req.rawBody)
+      .digest('hex');
+
+  const receivedBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+
+  return (
+    receivedBuffer.length === expectedBuffer.length &&
+    crypto.timingSafeEqual(receivedBuffer, expectedBuffer)
+  );
+}
+
+// Process incoming WhatsApp messages.
+async function processWhatsAppWebhook(body) {
+  const entries = Array.isArray(body?.entry) ? body.entry : [];
+
+  if (!entries.length) {
+    console.log('[WhatsApp webhook] No entries in payload');
+    return;
+  }
+
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes)
+      ? entry.changes
+      : [];
+
+    for (const change of changes) {
+      const value = change?.value || {};
+
+      // Log message delivery/read statuses.
+      const statuses = Array.isArray(value.statuses)
+        ? value.statuses
+        : [];
+
+      for (const status of statuses) {
+        console.log(
+          '[WhatsApp webhook] Message status:',
+          status.status,
+          'Recipient:',
+          status.recipient_id || 'unknown'
+        );
+      }
+
+      const messages = Array.isArray(value.messages)
+        ? value.messages
+        : [];
+
+      if (!messages.length && !statuses.length) {
+        console.log(
+          '[WhatsApp webhook] Event received without messages or statuses'
+        );
+      }
+
+      for (const msg of messages) {
+        console.log(
+          '[WhatsApp webhook] Incoming message:',
+          'type =',
+          msg.type,
+          'from =',
+          msg.from || 'unknown'
+        );
+
+        if (msg.type !== 'text') {
+          console.log(
+            '[WhatsApp webhook] Ignoring unsupported message type:',
+            msg.type
+          );
+
+          continue;
+        }
+
+        const sender = String(msg.from || '');
+        const messageText = msg.text?.body || '';
+
+        if (!sender || !messageText.trim()) {
+          console.warn(
+            '[WhatsApp webhook] Sender or message text is missing'
+          );
+
+          continue;
+        }
+
+        let gyms;
+
+        try {
+          gyms = core.getGymByOwnerPhone(sender);
+        } catch (error) {
+          console.error(
+            '[WhatsApp webhook] Gym lookup failed:',
+            error.message
+          );
+
+          continue;
+        }
+
+        if (!Array.isArray(gyms) || gyms.length === 0) {
+          console.warn(
+            '[WhatsApp webhook] No gym found for sender:',
+            sender
+          );
+
+          console.log(
+            '[WhatsApp webhook] The sender must match a registered gym owner phone number.'
+          );
+
+          continue;
+        }
+
+        const gym = gyms[0];
+
+        console.log(
+          '[WhatsApp webhook] Processing owner message for gym:',
+          gym.name
+        );
+
+        try {
+          const reply = bot.handleOwnerMessage(
+            gym,
+            messageText
+          );
+
+          if (!reply) {
+            console.warn(
+              '[WhatsApp webhook] Bot returned an empty reply'
+            );
+
+            continue;
+          }
+
+          await wa.sendText(
+            gym.id,
+            sender,
+            'bot',
+            reply
+          );
+
+          console.log(
+            '[WhatsApp webhook] Reply processing completed for gym:',
+            gym.name
+          );
+        } catch (error) {
+          console.error(
+            '[WhatsApp webhook] Failed to process or send reply:',
+            error.message
+          );
+        }
+      }
     }
-  })
-);
+  }
+}
+
+// Receive WhatsApp webhook events from Meta.
+app.post('/webhooks/whatsapp', (req, res) => {
+  console.log('[WhatsApp webhook] POST request received');
+
+  // Verify that the request really came from Meta.
+  if (!verifyWhatsAppSignature(req)) {
+    console.warn(
+      '[WhatsApp webhook] Invalid signature. Request rejected.'
+    );
+
+    return res.status(401).send('Invalid signature');
+  }
+
+  // Confirm the event type.
+  if (req.body?.object !== 'whatsapp_business_account') {
+    console.warn(
+      '[WhatsApp webhook] Unexpected webhook object:',
+      req.body?.object || 'missing'
+    );
+
+    return res.status(200).send('EVENT_RECEIVED');
+  }
+
+  console.log(
+    '[WhatsApp webhook] Valid Meta webhook received'
+  );
+
+  // Respond immediately so Meta does not time out.
+  res.status(200).send('EVENT_RECEIVED');
+
+  // Process messages after responding to Meta.
+  void processWhatsAppWebhook(req.body).catch((error) => {
+    console.error(
+      '[WhatsApp webhook] Processing error:',
+      error
+    );
+  });
+});
 
 // ---------- admin ----------
 app.post('/api/admin/gyms', (req, res) => {
@@ -724,6 +911,8 @@ app.use((err, _req, res, _next) => {
     err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
 
   if (status >= 500) console.error(err);
+
+  if (res.headersSent) return;
 
   res.status(status).json({
     error: status >= 500 ? 'Server error' : err.message,
