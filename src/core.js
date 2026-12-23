@@ -42,8 +42,17 @@ function createGym({ slug, name, ownerPhone, pin, plans }) {
 
 const getGymBySlug = (slug) => db.prepare('SELECT * FROM gyms WHERE slug=?').get(slug);
 const getGymById = (id) => db.prepare('SELECT * FROM gyms WHERE id=?').get(id);
-const getGymByOwnerPhone = (phone) => db.prepare('SELECT * FROM gyms WHERE owner_phone=?').all(phone);
-const plansOf = (gym) => JSON.parse(gym.plan_prices);
+const getGymByOwnerPhone = (phone) => {
+  const normalizedPhone = String(phone || '').replace(/\D/g, '');
+
+  if (!normalizedPhone) return [];
+
+  return db.prepare(`
+    SELECT *
+    FROM gyms
+    WHERE REPLACE(REPLACE(REPLACE(REPLACE(owner_phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+  `).all(`%${normalizedPhone}`);
+};const plansOf = (gym) => JSON.parse(gym.plan_prices);
 
 function httpError(status, message) {
   const e = new Error(message);
