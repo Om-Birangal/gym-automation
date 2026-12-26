@@ -88,33 +88,18 @@ function templatePayload(kind, v) {
   };
 }
 
-// Save message in the database.
-function log(gymId, memberId, to, kind, body, status, error) {
-  return db
-    .prepare(`
-      INSERT INTO messages
-      (gym_id, member_id, to_phone, kind, body, status, error, day)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      gymId ?? null,
-      memberId ?? null,
-      to,
-      kind,
-      body,
-      status,
-      error ?? null,
-      today()
-    ).lastInsertRowid;
+// Save/update messages using PostgreSQL.
+async function log(gymId, memberId, to, kind, body, status, error) {
+  const result = await db.query(
+    `INSERT INTO messages (gym_id, member_id, to_phone, kind, body, status, error, day)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [gymId ?? null, memberId ?? null, to, kind, body, status, error ?? null, today()]
+  );
+  return result.rows[0].id;
 }
 
-// Update message status.
-function updateMessage(id, status, error = null) {
-  db.prepare(`
-    UPDATE messages
-    SET status = ?, error = ?
-    WHERE id = ?
-  `).run(status, error, id);
+async function updateMessage(id, status, error = null) {
+  await db.query('UPDATE messages SET status = $1, error = $2 WHERE id = $3', [status, error, id]);
 }
 
 // Send request to Meta WhatsApp Cloud API.
@@ -190,7 +175,7 @@ async function sendToMember(gym, member, kind, link, message) {
 
   const body = renderText(kind, vars);
 
-  const id = log(
+  const id = await log(
     gym.id,
     member.id,
     member.phone,
@@ -217,12 +202,12 @@ async function sendToMember(gym, member, kind, link, message) {
       ...payload,
     });
 
-    updateMessage(id, 'sent');
+    await updateMessage(id, 'sent');
 
     console.log('[WhatsApp sendToMember] Accepted:', result.messages?.[0]?.id || 'ID unavailable');
   } catch (error) {
     console.error('[WhatsApp sendToMember] Failed:', error.message);
-    updateMessage(id, 'failed', String(error.message));
+    await updateMessage(id, 'failed', String(error.message));
   }
 
   return id;
@@ -230,7 +215,7 @@ async function sendToMember(gym, member, kind, link, message) {
 
 // Send free-form text replies to gym owners.
 async function sendText(gymId, to, kind, body) {
-  const id = log(
+  const id = await log(
     gymId,
     null,
     to,
@@ -251,7 +236,7 @@ async function sendText(gymId, to, kind, body) {
       text: { body },
     });
 
-    updateMessage(id, 'sent');
+    await updateMessage(id, 'sent');
 
     console.log(
       '[WhatsApp sendText] Accepted:',
@@ -259,7 +244,7 @@ async function sendText(gymId, to, kind, body) {
     );
   } catch (error) {
     console.error('[WhatsApp sendText] Failed:', error.message);
-    updateMessage(id, 'failed', String(error.message));
+    await updateMessage(id, 'failed', String(error.message));
   }
 
   return id;

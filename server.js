@@ -73,8 +73,11 @@ function auth(req, res, next) {
     return res.status(401).json({ error: 'Login required' });
   }
 
-  req.gym = core.getGymById(s.gymId);
-  next();
+  core.getGymById(s.gymId).then((gym) => {
+    if (!gym) return res.status(401).json({ error: 'Login required' });
+    req.gym = gym;
+    next();
+  }).catch(next);
 }
 
 // ---------- Gmail OAuth setup ----------
@@ -250,8 +253,8 @@ app.get('/auth/google/callback', wrap(async (req, res) => {
 }));
 
 // ---------- public: join form ----------
-app.get('/api/gyms/:slug/public', (req, res) => {
-  const gym = core.getGymBySlug(req.params.slug);
+app.get('/api/gyms/:slug/public', wrap(async (req, res) => {
+  const gym = await core.getGymBySlug(req.params.slug);
 
   if (!gym) {
     return res.status(404).json({ error: 'Gym not found' });
@@ -262,7 +265,7 @@ app.get('/api/gyms/:slug/public', (req, res) => {
     plans: core.plansOf(gym),
     today: U.today(),
   });
-});
+}));
 
 const joinHits = new Map();
 
@@ -284,7 +287,7 @@ app.post(
 
     joinHits.set(key, [...hits, now]);
 
-    const gym = core.getGymBySlug(req.params.slug);
+    const gym = await core.getGymBySlug(req.params.slug);
 
     if (!gym) {
       return res.status(404).json({ error: 'Gym not found' });
@@ -305,7 +308,7 @@ app.post(
 app.get(
   '/api/gyms/:slug/qr.svg',
   wrap(async (req, res) => {
-    const gym = core.getGymBySlug(req.params.slug);
+    const gym = await core.getGymBySlug(req.params.slug);
 
     if (!gym) return res.status(404).end();
 
@@ -319,7 +322,7 @@ app.get(
 );
 
 // ---------- login ----------
-app.post('/api/gyms/:slug/login', (req, res) => {
+app.post('/api/gyms/:slug/login', wrap(async (req, res) => {
   const k = `${req.ip}|${req.params.slug}`;
   const f = failures.get(k);
 
@@ -329,7 +332,7 @@ app.post('/api/gyms/:slug/login', (req, res) => {
     });
   }
 
-  const gym = core.getGymBySlug(req.params.slug);
+  const gym = await core.getGymBySlug(req.params.slug);
   const ok = gym && core.checkPin(req.body?.pin ?? '', gym.pin_hash);
 
   if (!ok) {
@@ -356,7 +359,7 @@ app.post('/api/gyms/:slug/login', (req, res) => {
     token,
     gym: { name: gym.name, slug: gym.slug },
   });
-});
+}));
 
 app.post('/api/logout', auth, (req, res) => {
   sessions.delete(req.get('x-session'));
@@ -377,14 +380,11 @@ const memberView = (m) => ({
   days_overdue: U.diffDays(U.today(), m.expiry_date),
 });
 
-app.get('/api/dashboard', auth, (req, res) => {
+app.get('/api/dashboard', auth, wrap(async (req, res) => {
   const gym = req.gym;
 
-  const members = db
-    .prepare(
-      'SELECT * FROM members WHERE gym_id=? ORDER BY active DESC, expiry_date'
-    )
-    .all(gym.id);
+  const memberResult = await db.query('SELECT * FROM members WHERE gym_id = $1 ORDER BY active DESC, expiry_date', [gym.id]);
+  const members = memberResult.rows;
 
   res.json({
     gym: {
@@ -393,34 +393,26 @@ app.get('/api/dashboard', auth, (req, res) => {
       plans: core.plansOf(gym),
     },
     today: U.today(),
-    stats: core.stats(gym.id),
-    due: core.dueMembers(gym.id).map(memberView),
+    stats: await core.stats(gym.id),
+    due: (await core.dueMembers(gym.id)).map(memberView),
     members: members.map(memberView),
     whatsappLive: wa.configured(),
     emailLive: mail.configured(),
     paymentsLive: pay.razorpayEnabled(),
     joinUrl: `${pay.BASE_URL}/join/${gym.slug}`,
   });
-});
+}));
 
-app.get('/api/messages', auth, (req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT m.id, m.kind, m.channel, m.body, m.status, m.error,
-       m.created_at, m.to_phone, mem.name AS member
-       FROM messages m
-       LEFT JOIN members mem ON mem.id = m.member_id
-       WHERE m.gym_id=? ORDER BY m.id DESC LIMIT 50`
-    )
-    .all(req.gym.id);
+app.get('/api/messages', auth, wrap(async (req, res) => {
+  const result = await db.query(`SELECT m.id, m.kind, m.channel, m.body, m.status, m.error, m.created_at, m.to_phone, mem.name AS member FROM messages m LEFT JOIN members mem ON mem.id = m.member_id WHERE m.gym_id = $1 ORDER BY m.id DESC LIMIT 50`, [req.gym.id]);
+  const rows = result.rows;
 
   res.json(rows);
-});
+}));
 
-function ownMember(req) {
-  const m = db
-    .prepare('SELECT * FROM members WHERE id=? AND gym_id=?')
-    .get(Number(req.params.id), req.gym.id);
+async function ownMember(req) {
+  const result = await db.query('SELECT * FROM members WHERE id = $1 AND gym_id = $2', [Number(req.params.id), req.gym.id]);
+  const m = result.rows[0];
 
   if (!m) throw core.httpError(404, 'Member not found');
 
@@ -431,7 +423,7 @@ app.post(
   '/api/members',
   auth,
   wrap(async (req, res) => {
-    const m = core.addMember(req.gym, req.body || {});
+    const m = await core.addMember(req.gym, req.body || {});
 
     if (req.body?.sendWelcome) {
       await notify.notifyMember(req.gym, m, 'welcome');
@@ -441,18 +433,18 @@ app.post(
   })
 );
 
-app.post('/api/members/import', auth, (req, res) => {
+app.post('/api/members/import', auth, wrap(async (req, res) => {
   const rows = Array.isArray(req.body?.rows)
     ? req.body.rows.slice(0, 1000)
     : [];
 
-  res.json(core.importMembers(req.gym, rows));
-});
+  res.json(await core.importMembers(req.gym, rows));
+}));
 
-app.post('/api/members/:id/cash', auth, (req, res) => {
-  const m = ownMember(req);
+app.post('/api/members/:id/cash', auth, wrap(async (req, res) => {
+  const m = await ownMember(req);
 
-  const r = core.renewMember(m.id, {
+  const r = await core.renewMember(m.id, {
     amount: m.fees,
     method: 'cash',
   });
@@ -460,13 +452,13 @@ app.post('/api/members/:id/cash', auth, (req, res) => {
   notify.sendReceipt(req.gym, r.member, r).catch(() => {});
 
   res.json(memberView(r.member));
-});
+}));
 
 app.post(
   '/api/members/:id/remind',
   auth,
   wrap(async (req, res) => {
-    const m = ownMember(req);
+    const m = await ownMember(req);
     const diff = U.diffDays(m.expiry_date, U.today());
 
     const kind =
@@ -478,24 +470,21 @@ app.post(
   })
 );
 
-app.post('/api/members/:id/active', auth, (req, res) => {
-  const m = ownMember(req);
+app.post('/api/members/:id/active', auth, wrap(async (req, res) => {
+  const m = await ownMember(req);
 
-  db.prepare('UPDATE members SET active=? WHERE id=?').run(
-    req.body?.active ? 1 : 0,
-    m.id
-  );
+  await db.query('UPDATE members SET active = $1 WHERE id = $2', [Boolean(req.body?.active), m.id]);
 
   res.json({ ok: true });
-});
+}));
 
-app.delete('/api/members/:id', auth, (req, res) => {
-  const m = ownMember(req);
+app.delete('/api/members/:id', auth, wrap(async (req, res) => {
+  const m = await ownMember(req);
 
-  core.deleteMember(m.id);
+  await core.deleteMember(m.id);
 
   res.json({ ok: true });
-});
+}));
 
 app.post(
   '/api/messages/send',
@@ -514,27 +503,22 @@ app.post(
 );
 
 // Dashboard chat simulator
-app.post('/api/bot/simulate', auth, (req, res) => {
-  res.json({
-    reply: bot.handleOwnerMessage(req.gym, req.body?.text),
-  });
-});
+app.post('/api/bot/simulate', auth, wrap(async (req, res) => {
+  res.json({ reply: await bot.handleOwnerMessage(req.gym, req.body?.text) });
+}));
 
 // ---------- payment pages ----------
-app.get('/api/pay/:token', (req, res) => {
-  const p = db
-    .prepare('SELECT * FROM payments WHERE token=?')
-    .get(req.params.token);
+app.get('/api/pay/:token', wrap(async (req, res) => {
+  const pr = await db.query('SELECT * FROM payments WHERE token = $1', [req.params.token]);
+  const p = pr.rows[0];
 
   if (!p) {
     return res.status(404).json({ error: 'Invalid link' });
   }
 
-  const m = db
-    .prepare('SELECT * FROM members WHERE id=?')
-    .get(p.member_id);
-
-  const gym = core.getGymById(p.gym_id);
+  const mr = await db.query('SELECT * FROM members WHERE id = $1', [p.member_id]);
+  const m = mr.rows[0];
+  const gym = await core.getGymById(p.gym_id);
 
   res.json({
     gym: gym.name,
@@ -545,23 +529,22 @@ app.get('/api/pay/:token', (req, res) => {
     demo: !pay.razorpayEnabled(),
     renewedTill: p.status === 'paid' ? m.expiry_date : null,
   });
-});
+}));
 
 // Demo checkout
-app.post('/api/pay/:token/complete', (req, res) => {
+app.post('/api/pay/:token/complete', wrap(async (req, res) => {
   if (pay.razorpayEnabled()) {
     return res.status(403).json({ error: 'Demo payments disabled' });
   }
 
-  const p = db
-    .prepare('SELECT * FROM payments WHERE token=?')
-    .get(req.params.token);
+  const pr = await db.query('SELECT * FROM payments WHERE token = $1', [req.params.token]);
+  const p = pr.rows[0];
 
   if (!p) {
     return res.status(404).json({ error: 'Invalid link' });
   }
 
-  const r = core.renewMember(p.member_id, {
+  const r = await core.renewMember(p.member_id, {
     amount: p.amount,
     method: 'online',
     paymentToken: p.token,
@@ -569,7 +552,7 @@ app.post('/api/pay/:token/complete', (req, res) => {
 
   if (!r.alreadyPaid) {
     notify
-      .sendReceipt(core.getGymById(p.gym_id), r.member, r)
+      .sendReceipt(await core.getGymById(p.gym_id), r.member, r)
       .catch(() => {});
   }
 
@@ -577,9 +560,9 @@ app.post('/api/pay/:token/complete', (req, res) => {
     ok: true,
     renewedTill: r.member.expiry_date,
   });
-});
+}));
 
-app.post('/webhooks/razorpay', (req, res) => {
+app.post('/webhooks/razorpay', wrap(async (req, res) => {
   if (
     !pay.verifyWebhook(
       req.rawBody || Buffer.alloc(0),
@@ -595,10 +578,10 @@ app.post('/webhooks/razorpay', (req, res) => {
     const ref = ev.payload?.payment_link?.entity?.reference_id;
 
     const p =
-      ref && db.prepare('SELECT * FROM payments WHERE token=?').get(ref);
+      ref && (await db.query('SELECT * FROM payments WHERE token = $1', [ref])).rows[0];
 
     if (p) {
-      const r = core.renewMember(p.member_id, {
+      const r = await core.renewMember(p.member_id, {
         amount: p.amount,
         method: 'online',
         paymentToken: p.token,
@@ -607,14 +590,14 @@ app.post('/webhooks/razorpay', (req, res) => {
 
       if (!r.alreadyPaid) {
         notify
-          .sendReceipt(core.getGymById(p.gym_id), r.member, r)
+          .sendReceipt(await core.getGymById(p.gym_id), r.member, r)
           .catch(() => {});
       }
     }
   }
 
   res.json({ ok: true });
-});
+}));
 
 // ---------- WhatsApp webhook ----------
 
@@ -754,7 +737,7 @@ async function processWhatsAppWebhook(body) {
         let gyms;
 
         try {
-          gyms = core.getGymByOwnerPhone(sender);
+          gyms = await core.getGymByOwnerPhone(sender);
         } catch (error) {
           console.error(
             '[WhatsApp webhook] Gym lookup failed:',
@@ -785,10 +768,7 @@ async function processWhatsAppWebhook(body) {
         );
 
         try {
-          const reply = bot.handleOwnerMessage(
-            gym,
-            messageText
-          );
+          const reply = await bot.handleOwnerMessage(gym, messageText);
 
           if (!reply) {
             console.warn(
@@ -860,7 +840,7 @@ app.post('/webhooks/whatsapp', (req, res) => {
 });
 
 // ---------- admin ----------
-app.post('/api/admin/gyms', (req, res) => {
+app.post('/api/admin/gyms', wrap(async (req, res) => {
   const key = req.get('x-admin-key') || '';
 
   if (
@@ -871,14 +851,14 @@ app.post('/api/admin/gyms', (req, res) => {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  const gym = core.createGym(req.body || {});
+  const gym = await core.createGym(req.body || {});
 
   res.status(201).json({
     slug: gym.slug,
     joinUrl: `${pay.BASE_URL}/join/${gym.slug}`,
     dashboardUrl: `${pay.BASE_URL}/dashboard/${gym.slug}`,
   });
-});
+}));
 
 // ---------- pages ----------
 const pub = path.join(__dirname, 'public');
@@ -943,14 +923,12 @@ async function tick() {
 }
 
 if (require.main === module) {
-  if (
-    process.env.DEMO_MODE === '1' &&
-    require('./src/seed').seedDemo()
-  ) {
-    console.log(
-      'Demo gym seeded: /dashboard/iron-pulse (PIN 1234)'
-    );
-  }
+  (async () => {
+    await db.init();
+    if (process.env.DEMO_MODE === '1') {
+      const seeded = await require('./src/seed').seedDemo();
+      if (seeded) console.log('Demo gym seeded: /dashboard/iron-pulse (PIN 1234)');
+    }
 
   setInterval(tick, 15 * 60 * 1000).unref();
   setTimeout(tick, 5000).unref();
@@ -978,6 +956,7 @@ if (require.main === module) {
       }`
     );
   });
+  })().catch((error) => { console.error('Startup failed:', error); process.exit(1); });
 }
 
 module.exports = app;

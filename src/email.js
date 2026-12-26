@@ -120,7 +120,7 @@ async function sendWithGmail({ to, fromName, subject, text, html }) {
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
-    encodeMimePart(text),
+    encodeMimePart(text)
   ];
 
   if (html) {
@@ -213,18 +213,22 @@ async function sendEmail({ gym, memberId, to, kind, subject, text, html }) {
     throw new Error('Invalid recipient email address');
   }
 
-  const id = db
-    .prepare(
-      "INSERT INTO messages (gym_id, member_id, to_phone, kind, body, status, day, channel) VALUES (?,?,?,?,?,'logged',?,'email')"
-    )
-    .run(
+  const result = await db.query(
+    `INSERT INTO messages
+     (gym_id, member_id, to_phone, kind, body, status, day, channel)
+     VALUES ($1,$2,$3,$4,$5,'logged',$6,'email')
+     RETURNING id`,
+    [
       gym.id,
       memberId ?? null,
       recipient,
       kind,
       `Subject: ${subject}\n\n${text || ''}`,
       today()
-    ).lastInsertRowid;
+    ]
+  );
+
+  const id = result.rows[0].id;
 
   if (!configured()) return id;
 
@@ -237,16 +241,22 @@ async function sendEmail({ gym, memberId, to, kind, subject, text, html }) {
       html
     });
 
-    db.prepare(
-      "UPDATE messages SET status='sent', error=NULL WHERE id=?"
-    ).run(id);
+    await db.query(
+      `UPDATE messages
+       SET status = 'sent', error = NULL
+       WHERE id = $1`,
+      [id]
+    );
 
   } catch (e) {
     console.error('[email] delivery failed:', e);
 
-    db.prepare(
-      "UPDATE messages SET status='failed', error=? WHERE id=?"
-    ).run(String(e.message).slice(0, 1000), id);
+    await db.query(
+      `UPDATE messages
+       SET status = 'failed', error = $1
+       WHERE id = $2`,
+      [String(e.message).slice(0, 1000), id]
+    );
   }
 
   return id;

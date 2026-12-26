@@ -1,60 +1,137 @@
-// Payment links. Razorpay Payment Links when keys are set, otherwise a built-in demo checkout page.
+
 const crypto = require('crypto');
 const db = require('./db');
+const U = require('./util');
 
-const KEY_ID = process.env.RAZORPAY_KEY_ID;
-const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
-const WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET;
-const BASE_URL = (process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000').replace(/\/$/, '');
-const razorpayEnabled = () => Boolean(KEY_ID && KEY_SECRET);
-
-// Returns the pending payment (re-used for the same expiry cycle so reminders share one link).
 async function getOrCreateLink(gym, member) {
-  const existing = db
-    .prepare("SELECT * FROM payments WHERE member_id=? AND status='pending' AND method='online' AND cycle_expiry=? ORDER BY id DESC LIMIT 1")
-    .get(member.id, member.expiry_date);
-  if (existing && existing.link_url) return existing;
+  const existing = await db.query(
+    `SELECT *
+     FROM payments
+     WHERE member_id = $1
+     AND cycle_expiry = $2
+     AND method = 'online'
+     AND status = 'pending'
+     ORDER BY id DESC
+     LIMIT 1`,
+    [member.id, member.expiry_date]
+  );
 
-  const token = crypto.randomBytes(12).toString('hex');
-  let linkUrl = `${BASE_URL}/pay/${token}`;
-  let providerRef = null;
-
-  if (razorpayEnabled()) {
-    const res = await fetch('https://api.razorpay.com/v1/payment_links', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Basic ' + Buffer.from(`${KEY_ID}:${KEY_SECRET}`).toString('base64'),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        amount: member.fees * 100,
-        currency: 'INR',
-        reference_id: token,
-        description: `${gym.name} - ${member.plan} membership`,
-        customer: { name: member.name, contact: '+' + member.phone },
-        notify: { sms: false, email: false },
-      }),
-    });
-    if (!res.ok) throw new Error(`Razorpay ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    const data = await res.json();
-    linkUrl = data.short_url;
-    providerRef = data.id;
+  if (existing.rows.length) {
+    return existing.rows[0];
   }
 
-  const id = db
-    .prepare(
-      "INSERT INTO payments (gym_id, member_id, token, amount, method, status, cycle_expiry, link_url, provider_ref) VALUES (?,?,?,?, 'online','pending',?,?,?)"
-    )
-    .run(gym.id, member.id, token, member.fees, member.expiry_date, linkUrl, providerRef).lastInsertRowid;
-  return db.prepare('SELECT * FROM payments WHERE id=?').get(id);
+  const token = crypto.randomBytes(16).toString('hex');
+  const amount = Number(member.fees);
+
+  let linkUrl;
+
+  if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
+    const auth = Buffer.from(
+      `${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`
+    ).toString('base64');
+
+    const response = await fetch(
+      'https://api.razorpay.com/v1/payment_links',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          amount: Math.round(amount * 100),
+          currency: 'INR',
+          accept_partial: false,
+          description: `${gym.name} membership renewal`,
+          reference_id: token,
+          customer: {
+            name: member.name,
+            contact: member.phone,
+            email: member.email || undefined
+          },
+          notify: {
+            sms: false,
+            email: false
+          },
+          reminder_enable: false
+        })
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.error?.description || 'Could not create Razorpay payment link'
+      );
+    }
+
+    linkUrl = data.short_url;
+
+    const result = await db.query(
+      `INSERT INTO payments
+       (gym_id, member_id, token, amount, method, status,
+        cycle_expiry, link_url, provider_ref)
+       VALUES ($1,$2,$3,$4,'online','pending',$5,$6,$7)
+       RETURNING *`,
+      [
+        gym.id,
+        member.id,
+        token,
+        amount,
+        member.expiry_date,
+        linkUrl,
+        data.id
+      ]
+    );
+
+    return result.rows[0];
+  }
+
+  // Demo checkout when Razorpay credentials are not configured.
+  linkUrl = `${process.env.BASE_URL || 'http://localhost:3000'}/pay/${token}`;
+
+  const result = await db.query(
+    `INSERT INTO payments
+     (gym_id, member_id, token, amount, method, status,
+      cycle_expiry, link_url)
+     VALUES ($1,$2,$3,$4,'online','pending',$5,$6)
+     RETURNING *`,
+    [
+      gym.id,
+      member.id,
+      token,
+      amount,
+      member.expiry_date,
+      linkUrl
+    ]
+  );
+
+  return result.rows[0];
 }
 
 function verifyWebhook(rawBody, signature) {
-  if (!WEBHOOK_SECRET || !signature) return false;
-  const expected = crypto.createHmac('sha256', WEBHOOK_SECRET).update(rawBody).digest('hex');
-  const a = Buffer.from(expected);
-  const b = Buffer.from(String(signature));
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+  if (!secret || !signature) return false;
+
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(rawBody)
+    .digest('hex');
+
+  try {
+    const a = Buffer.from(expected, 'hex');
+    const b = Buffer.from(signature, 'hex');
+
+    return a.length === b.length &&
+      crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
-module.exports = { getOrCreateLink, verifyWebhook, razorpayEnabled, BASE_URL };
+const BASE_URL = (process.env.BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+const razorpayEnabled = () => Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+
+module.exports = { getOrCreateLink, verifyWebhook, BASE_URL, razorpayEnabled };

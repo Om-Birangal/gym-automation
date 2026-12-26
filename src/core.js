@@ -24,19 +24,13 @@ function normalizePhone(phone) {
 
 function hashPin(pin) {
   const salt = crypto.randomBytes(16).toString('hex');
-
-  return (
-    salt +
-    ':' +
-    crypto.scryptSync(String(pin), salt, 32).toString('hex')
-  );
+  return salt + ':' + crypto.scryptSync(String(pin), salt, 32).toString('hex');
 }
 
 function checkPin(pin, stored) {
   if (!stored || typeof stored !== 'string') return false;
 
   const [salt, hash] = stored.split(':');
-
   if (!salt || !hash) return false;
 
   const h = crypto.scryptSync(String(pin), salt, 32);
@@ -45,7 +39,13 @@ function checkPin(pin, stored) {
   return h.length === s.length && crypto.timingSafeEqual(h, s);
 }
 
-function createGym({ slug, name, ownerPhone, pin, plans }) {
+function httpError(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+async function createGym({ slug, name, ownerPhone, pin, plans }) {
   slug = String(slug || '')
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '-')
@@ -55,10 +55,7 @@ function createGym({ slug, name, ownerPhone, pin, plans }) {
   const phone = U.normPhone(ownerPhone);
 
   if (!slug || !name || !phone) {
-    throw httpError(
-      400,
-      'slug, name and a valid owner phone are required'
-    );
+    throw httpError(400, 'slug, name and a valid owner phone are required');
   }
 
   if (!/^\d{4,8}$/.test(String(pin))) {
@@ -66,63 +63,68 @@ function createGym({ slug, name, ownerPhone, pin, plans }) {
   }
 
   try {
-    const id = db
-      .prepare(
-        `INSERT INTO gyms
-         (slug, name, owner_phone, pin_hash, plan_prices)
-         VALUES (?,?,?,?,?)`
-      )
-      .run(
+    const result = await db.query(
+      `INSERT INTO gyms
+       (slug, name, owner_phone, pin_hash, plan_prices)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [
         slug,
         name.trim(),
         phone,
         hashPin(pin),
         JSON.stringify(plans || DEFAULT_PLANS)
-      ).lastInsertRowid;
+      ]
+    );
 
-    return db.prepare('SELECT * FROM gyms WHERE id=?').get(id);
+    return result.rows[0];
   } catch (e) {
-    if (/UNIQUE/.test(e.message)) {
+    if (e.code === '23505') {
       throw httpError(409, 'A gym with this slug already exists');
     }
-
     throw e;
   }
 }
 
-const getGymBySlug = (slug) =>
-  db.prepare('SELECT * FROM gyms WHERE slug=?').get(slug);
+async function getGymBySlug(slug) {
+  const result = await db.query(
+    'SELECT * FROM gyms WHERE slug = $1',
+    [slug]
+  );
+  return result.rows[0] || null;
+}
 
-const getGymById = (id) =>
-  db.prepare('SELECT * FROM gyms WHERE id=?').get(id);
+async function getGymById(id) {
+  const result = await db.query(
+    'SELECT * FROM gyms WHERE id = $1',
+    [id]
+  );
+  return result.rows[0] || null;
+}
 
-// Find gyms using an exact normalized owner phone number.
-// Example: +91 98765-43210 and 919876543210 match.
-const getGymByOwnerPhone = (phone) => {
+async function getGymByOwnerPhone(phone) {
   const normalizedPhone = normalizePhone(phone);
-
   if (!normalizedPhone) return [];
 
-  const gyms = db
-    .prepare('SELECT * FROM gyms')
-    .all();
+  const result = await db.query('SELECT * FROM gyms');
 
-  return gyms.filter((gym) => {
-    return normalizePhone(gym.owner_phone) === normalizedPhone;
-  });
-};
+  return result.rows.filter(
+    gym => normalizePhone(gym.owner_phone) === normalizedPhone
+  );
+}
 
 const plansOf = (gym) => JSON.parse(gym.plan_prices);
 
-function httpError(status, message) {
-  const e = new Error(message);
-  e.status = status;
-  return e;
-}
-
 // ---------- members ----------
 
-function addMember(gym, { name, phone, plan, startDate, fees, email }) {
+async function addMember(gym, {
+  name,
+  phone,
+  plan,
+  startDate,
+  fees,
+  email
+}) {
   name = String(name || '').trim();
   email = String(email ?? '').trim().toLowerCase();
 
@@ -168,14 +170,13 @@ function addMember(gym, { name, phone, plan, startDate, fees, email }) {
   const expiry = U.addMonths(startDate, months);
 
   try {
-    const id = db
-      .prepare(
-        `INSERT INTO members
-         (gym_id, name, phone, plan, months, fees,
-          start_date, expiry_date, joined_day, email)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`
-      )
-      .run(
+    const result = await db.query(
+      `INSERT INTO members
+       (gym_id, name, phone, plan, months, fees,
+        start_date, expiry_date, joined_day, email)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       RETURNING *`,
+      [
         gym.id,
         name,
         p,
@@ -186,65 +187,64 @@ function addMember(gym, { name, phone, plan, startDate, fees, email }) {
         expiry,
         U.today(),
         email
-      ).lastInsertRowid;
+      ]
+    );
 
-    return db.prepare('SELECT * FROM members WHERE id=?').get(id);
+    return result.rows[0];
   } catch (e) {
-    if (/UNIQUE/.test(e.message)) {
+    if (e.code === '23505') {
       throw httpError(409, 'This number is already registered');
     }
-
     throw e;
   }
 }
 
 // Join form: add + welcome WhatsApp.
 async function joinMember(gym, data) {
-  const m = addMember(gym, data);
-
+  const m = await addMember(gym, data);
   await notifyMember(gym, m, 'welcome');
-
   return m;
 }
 
 // Bulk import of existing members.
 // Rows: {name, phone, plan, startDate, fees}.
-// No welcome message.
-function importMembers(gym, rows) {
+async function importMembers(gym, rows) {
   const ok = [];
   const errors = [];
 
-  rows.forEach((r, i) => {
+  for (const [i, r] of rows.entries()) {
     try {
-      ok.push(addMember(gym, r).id);
+      const member = await addMember(gym, r);
+      ok.push(member.id);
     } catch (e) {
       errors.push({
         row: i + 1,
-        error: e.message,
+        error: e.message
       });
     }
-  });
+  }
 
   return {
     imported: ok.length,
-    errors,
+    errors
   };
 }
 
 // ---------- renewal ----------
 
-// Extends from current expiry if still valid, otherwise from today.
-// Idempotent per pending payment.
-function renewMember(memberId, {
+async function renewMember(memberId, {
   amount,
   method,
   paymentToken,
   providerRef
 }) {
-  return db.tx(() => {
-    const m = db
-      .prepare('SELECT * FROM members WHERE id=?')
-      .get(memberId);
+  return db.transaction(async (client) => {
+    const memberResult = await client.query(
+      'SELECT * FROM members WHERE id = $1 FOR UPDATE',
+      [memberId]
+    );
+
+    const m = memberResult.rows[0];
 
     if (!m) {
       throw httpError(404, 'Member not found');
@@ -253,19 +253,26 @@ function renewMember(memberId, {
     let payment = null;
 
     if (paymentToken) {
-      payment = db
-        .prepare('SELECT * FROM payments WHERE token=?')
-        .get(paymentToken);
+      const paymentResult = await client.query(
+        'SELECT * FROM payments WHERE token = $1 FOR UPDATE',
+        [paymentToken]
+      );
+
+      payment = paymentResult.rows[0];
 
       if (!payment) {
         throw httpError(404, 'Payment not found');
+      }
+
+      if (payment.member_id !== m.id) {
+        throw httpError(400, 'Payment does not belong to this member');
       }
 
       if (payment.status === 'paid') {
         return {
           member: m,
           payment,
-          alreadyPaid: true,
+          alreadyPaid: true
         };
       }
     }
@@ -277,64 +284,70 @@ function renewMember(memberId, {
 
     const newExpiry = U.addMonths(base, m.months);
 
-    db.prepare(
-      'UPDATE members SET expiry_date=?, active=1 WHERE id=?'
-    ).run(newExpiry, m.id);
+    await client.query(
+      'UPDATE members SET expiry_date = $1, active = TRUE WHERE id = $2',
+      [newExpiry, m.id]
+    );
 
     if (payment) {
-      db.prepare(
+      await client.query(
         `UPDATE payments
-         SET status='paid',
-             paid_at=datetime('now'),
-             provider_ref=COALESCE(?, provider_ref)
-         WHERE id=?`
-      ).run(
-        providerRef ?? null,
-        payment.id
+         SET status = 'paid',
+             paid_at = NOW(),
+             provider_ref = COALESCE($1, provider_ref)
+         WHERE id = $2`,
+        [providerRef ?? null, payment.id]
       );
     } else {
       const token = crypto.randomBytes(12).toString('hex');
 
-      db.prepare(
+      await client.query(
         `INSERT INTO payments
          (gym_id, member_id, token, amount, method,
           status, cycle_expiry, paid_at)
-         VALUES (?,?,?,?,?,'paid',?,datetime('now'))`
-      ).run(
-        m.gym_id,
-        m.id,
-        token,
-        amount ?? m.fees,
-        method,
-        m.expiry_date
+         VALUES ($1,$2,$3,$4,$5,'paid',$6,NOW())`,
+        [
+          m.gym_id,
+          m.id,
+          token,
+          amount ?? m.fees,
+          method,
+          m.expiry_date
+        ]
       );
     }
 
-    // Other open links for the old cycle are now stale.
-    db.prepare(
+    await client.query(
       `DELETE FROM payments
-       WHERE member_id=?
-       AND status='pending'
-       AND method='online'`
-    ).run(m.id);
+       WHERE member_id = $1
+       AND status = 'pending'
+       AND method = 'online'`,
+      [m.id]
+    );
 
-    const last = db.prepare(
+    const lastResult = await client.query(
       `SELECT id, amount, method
        FROM payments
-       WHERE member_id=?
-       AND status='paid'
+       WHERE member_id = $1
+       AND status = 'paid'
        ORDER BY id DESC
-       LIMIT 1`
-    ).get(m.id);
+       LIMIT 1`,
+      [m.id]
+    );
+
+    const updatedMember = await client.query(
+      'SELECT * FROM members WHERE id = $1',
+      [m.id]
+    );
+
+    const last = lastResult.rows[0];
 
     return {
-      member: db
-        .prepare('SELECT * FROM members WHERE id=?')
-        .get(m.id),
-      amount: last.amount,
+      member: updatedMember.rows[0],
+      amount: Number(last.amount),
       method: last.method,
       paymentId: last.id,
-      alreadyPaid: false,
+      alreadyPaid: false
     };
   });
 }
@@ -344,7 +357,7 @@ function renewMember(memberId, {
 const REMINDER_OFFSETS = {
   before3: 3,
   today: 0,
-  after3: -3,
+  after3: -3
 };
 
 async function sendReminder(gym, member, kind) {
@@ -358,12 +371,16 @@ async function sendReminder(gym, member, kind) {
   );
 }
 
-// Sends every reminder due today for one gym or all gyms.
-// Safe to run repeatedly using the dedupe table.
 async function runReminders(gymId) {
-  const gyms = gymId
-    ? [getGymById(gymId)].filter(Boolean)
-    : db.prepare('SELECT * FROM gyms').all();
+  let gyms;
+
+  if (gymId) {
+    const gym = await getGymById(gymId);
+    gyms = gym ? [gym] : [];
+  } else {
+    const result = await db.query('SELECT * FROM gyms');
+    gyms = result.rows;
+  }
 
   const t = U.today();
 
@@ -371,152 +388,149 @@ async function runReminders(gymId) {
   const failures = [];
 
   for (const gym of gyms) {
-    const members = db
-      .prepare(
-        'SELECT * FROM members WHERE gym_id=? AND active=1'
-      )
-      .all(gym.id);
+    const memberResult = await db.query(
+      'SELECT * FROM members WHERE gym_id = $1 AND active = TRUE',
+      [gym.id]
+    );
 
-    for (const m of members) {
+    for (const m of memberResult.rows) {
       const diff = U.diffDays(m.expiry_date, t);
 
       const kind = Object.keys(REMINDER_OFFSETS).find(
-        (k) => REMINDER_OFFSETS[k] === diff
+        k => REMINDER_OFFSETS[k] === diff
       );
 
       if (!kind) continue;
 
-      const claimed = db
-        .prepare(
-          `INSERT OR IGNORE INTO reminders_sent
-           (member_id, kind, expiry_date)
-           VALUES (?,?,?)`
-        )
-        .run(m.id, kind, m.expiry_date);
+      const claimed = await db.query(
+        `INSERT INTO reminders_sent
+         (member_id, kind, expiry_date)
+         VALUES ($1,$2,$3)
+         ON CONFLICT DO NOTHING`,
+        [m.id, kind, m.expiry_date]
+      );
 
-      if (claimed.changes === 0) continue;
+      if (claimed.rowCount === 0) continue;
 
       try {
         await sendReminder(gym, m, kind);
         sent++;
       } catch (e) {
-        // Release the claim so the next run retries.
-        db.prepare(
+        await db.query(
           `DELETE FROM reminders_sent
-           WHERE member_id=? AND kind=? AND expiry_date=?`
-        ).run(m.id, kind, m.expiry_date);
+           WHERE member_id = $1
+           AND kind = $2
+           AND expiry_date = $3`,
+          [m.id, kind, m.expiry_date]
+        );
 
         failures.push({
           member: m.name,
-          error: e.message,
+          error: e.message
         });
       }
     }
   }
 
-  return {
-    sent,
-    failures,
-  };
+  return { sent, failures };
 }
 
 // ---------- reporting ----------
 
-function dueMembers(gymId) {
+async function dueMembers(gymId) {
   const t = U.today();
 
-  return db
-    .prepare(
-      `SELECT *
-       FROM members
-       WHERE gym_id=?
-       AND active=1
-       AND expiry_date<=?
-       ORDER BY expiry_date`
-    )
-    .all(gymId, t)
-    .map((m) => ({
-      ...m,
-      days_overdue: U.diffDays(t, m.expiry_date),
-    }));
+  const result = await db.query(
+    `SELECT *
+     FROM members
+     WHERE gym_id = $1
+     AND active = TRUE
+     AND expiry_date <= $2
+     ORDER BY expiry_date`,
+    [gymId, t]
+  );
+
+  return result.rows.map(m => ({
+    ...m,
+    fees: Number(m.fees),
+    days_overdue: U.diffDays(t, m.expiry_date)
+  }));
 }
 
-function stats(gymId) {
+async function stats(gymId) {
   const t = U.today();
   const soon = U.addDays(t, 3);
 
-  const one = (sql, ...a) =>
-    db.prepare(sql).get(...a).n;
+  const count = async (sql, params) => {
+    const result = await db.query(sql, params);
+    return Number(result.rows[0].n);
+  };
 
-  const due = dueMembers(gymId);
+  const due = await dueMembers(gymId);
+
+  const active = await count(
+    `SELECT COUNT(*) AS n
+     FROM members
+     WHERE gym_id = $1 AND active = TRUE AND expiry_date >= $2`,
+    [gymId, t]
+  );
+
+  const joinedToday = await count(
+    'SELECT COUNT(*) AS n FROM members WHERE gym_id = $1 AND joined_day = $2',
+    [gymId, t]
+  );
+
+  const joinedThisMonth = await count(
+    `SELECT COUNT(*) AS n
+     FROM members
+     WHERE gym_id = $1 AND LEFT(joined_day, 7) = $2`,
+    [gymId, t.slice(0, 7)]
+  );
+
+  const remindersToday = await count(
+    `SELECT COUNT(*) AS n
+     FROM messages
+     WHERE gym_id = $1
+     AND day = $2
+     AND channel = 'whatsapp'
+     AND kind IN ('before3','today','after3')`,
+    [gymId, t]
+  );
+
+  const expiringSoon = await count(
+    `SELECT COUNT(*) AS n
+     FROM members
+     WHERE gym_id = $1
+     AND active = TRUE
+     AND expiry_date > $2
+     AND expiry_date <= $3`,
+    [gymId, t, soon]
+  );
+
+  const collectedResult = await db.query(
+    `SELECT COALESCE(SUM(amount), 0) AS n
+     FROM payments
+     WHERE gym_id = $1
+     AND status = 'paid'
+     AND paid_at >= date_trunc('month', NOW())
+     AND paid_at < date_trunc('month', NOW()) + INTERVAL '1 month'`,
+    [gymId]
+  );
 
   return {
-    active: one(
-      `SELECT COUNT(*) n
-       FROM members
-       WHERE gym_id=? AND active=1 AND expiry_date>=?`,
-      gymId,
-      t
-    ),
-
-    joinedToday: one(
-      'SELECT COUNT(*) n FROM members WHERE gym_id=? AND joined_day=?',
-      gymId,
-      t
-    ),
-
-    joinedThisMonth: one(
-      `SELECT COUNT(*) n
-       FROM members
-       WHERE gym_id=? AND substr(joined_day,1,7)=?`,
-      gymId,
-      t.slice(0, 7)
-    ),
-
-    remindersToday: one(
-      `SELECT COUNT(*) n
-       FROM messages
-       WHERE gym_id=?
-       AND day=?
-       AND channel='whatsapp'
-       AND kind IN ('before3','today','after3')`,
-      gymId,
-      t
-    ),
-
-    expiringSoon: one(
-      `SELECT COUNT(*) n
-       FROM members
-       WHERE gym_id=?
-       AND active=1
-       AND expiry_date>?
-       AND expiry_date<=?`,
-      gymId,
-      t,
-      soon
-    ),
-
+    active,
+    joinedToday,
+    joinedThisMonth,
+    remindersToday,
+    expiringSoon,
     dueCount: due.length,
-
-    dueAmount: due.reduce(
-      (s, m) => s + m.fees,
-      0
-    ),
-
-    collectedThisMonth: one(
-      `SELECT COALESCE(SUM(amount),0) n
-       FROM payments
-       WHERE gym_id=?
-       AND status='paid'
-       AND substr(paid_at,1,7)=?`,
-      gymId,
-      t.slice(0, 7)
-    ),
+    dueAmount: due.reduce((s, m) => s + Number(m.fees), 0),
+    collectedThisMonth: Number(collectedResult.rows[0].n)
   };
 }
 
-function reportText(gym) {
-  const s = stats(gym.id);
+async function reportText(gym) {
+  const s = await stats(gym.id);
 
   return [
     `📊 ${gym.name} · live`,
@@ -524,34 +538,38 @@ function reportText(gym) {
     `🆕 Joined today: ${s.joinedToday}`,
     `🔔 Reminders sent: ${s.remindersToday}`,
     `⏳ Expiring soon: ${s.expiringSoon}`,
-    `💰 Fees due: ${s.dueCount} (${U.inr(s.dueAmount)})`,
+    `💰 Fees due: ${s.dueCount} (${U.inr(s.dueAmount)})`
   ].join('\n');
 }
 
 // ---------- delete & announcements ----------
 
-// Permanently removes a member and everything tied to them.
-function deleteMember(memberId) {
-  return db.tx(() => {
-    for (const t of [
-      'reminders_sent',
-      'payments',
-      'messages',
-    ]) {
-      db.prepare(
-        `DELETE FROM ${t} WHERE member_id=?`
-      ).run(memberId);
-    }
+async function deleteMember(memberId) {
+  await db.transaction(async (client) => {
+    await client.query(
+      'DELETE FROM reminders_sent WHERE member_id = $1',
+      [memberId]
+    );
 
-    db.prepare(
-      'DELETE FROM members WHERE id=?'
-    ).run(memberId);
+    await client.query(
+      'DELETE FROM payments WHERE member_id = $1',
+      [memberId]
+    );
+
+    await client.query(
+      'DELETE FROM messages WHERE member_id = $1',
+      [memberId]
+    );
+
+    await client.query(
+      'DELETE FROM members WHERE id = $1',
+      [memberId]
+    );
   });
 }
 
 const MAX_RECIPIENTS = 500;
 
-// audience: one | all | due | expiring
 async function sendAnnouncement(
   gym,
   { text, audience, memberId }
@@ -561,22 +579,19 @@ async function sendAnnouncement(
     .trim();
 
   if (text.length < 1 || text.length > 500) {
-    throw httpError(
-      400,
-      'Message must be 1-500 characters'
-    );
+    throw httpError(400, 'Message must be 1-500 characters');
   }
 
   const t = U.today();
-
   let members;
 
   if (audience === 'one') {
-    const m = db
-      .prepare(
-        'SELECT * FROM members WHERE id=? AND gym_id=?'
-      )
-      .get(Number(memberId), gym.id);
+    const result = await db.query(
+      'SELECT * FROM members WHERE id = $1 AND gym_id = $2',
+      [Number(memberId), gym.id]
+    );
+
+    const m = result.rows[0];
 
     if (!m) {
       throw httpError(404, 'Member not found');
@@ -585,30 +600,28 @@ async function sendAnnouncement(
     members = [m];
 
   } else if (audience === 'all') {
-    members = db
-      .prepare(
-        'SELECT * FROM members WHERE gym_id=? AND active=1'
-      )
-      .all(gym.id);
+    const result = await db.query(
+      'SELECT * FROM members WHERE gym_id = $1 AND active = TRUE',
+      [gym.id]
+    );
+
+    members = result.rows;
 
   } else if (audience === 'due') {
-    members = dueMembers(gym.id);
+    members = await dueMembers(gym.id);
 
   } else if (audience === 'expiring') {
-    members = db
-      .prepare(
-        `SELECT *
-         FROM members
-         WHERE gym_id=?
-         AND active=1
-         AND expiry_date>?
-         AND expiry_date<=?`
-      )
-      .all(
-        gym.id,
-        t,
-        U.addDays(t, 3)
-      );
+    const result = await db.query(
+      `SELECT *
+       FROM members
+       WHERE gym_id = $1
+       AND active = TRUE
+       AND expiry_date > $2
+       AND expiry_date <= $3`,
+      [gym.id, t, U.addDays(t, 3)]
+    );
+
+    members = result.rows;
 
   } else {
     throw httpError(400, 'Choose who to send to');
@@ -633,11 +646,12 @@ async function sendAnnouncement(
       text
     );
 
-    const message = db
-      .prepare('SELECT status FROM messages WHERE id=?')
-      .get(id);
+    const result = await db.query(
+      'SELECT status FROM messages WHERE id = $1',
+      [id]
+    );
 
-    if (message?.status === 'failed') {
+    if (result.rows[0]?.status === 'failed') {
       failed++;
     } else {
       sent++;
@@ -647,7 +661,7 @@ async function sendAnnouncement(
   return {
     recipients: members.length,
     sent,
-    failed,
+    failed
   };
 }
 
@@ -672,5 +686,5 @@ module.exports = {
   stats,
   reportText,
   deleteMember,
-  sendAnnouncement,
+  sendAnnouncement
 };
